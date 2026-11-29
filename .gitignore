@@ -75,6 +75,8 @@ apps/backend/media/
 # for local development
 *.tf
 terraform/
+!docs/archive/tf-legacy/**/terraform/
+!docs/archive/tf-legacy/**/*.tf
 .cloudflared/
 
 
