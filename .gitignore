@@ -76,8 +76,6 @@ apps/backend/media/
 *.tf
 terraform/
 terraform-state/
-!docs/archive/tf-legacy/**/terraform/
-!docs/archive/tf-legacy/**/*.tf
 .cloudflared/
 
 
