@@ -163,8 +163,18 @@
                                 </el-button>
                             </span>
                         </el-tooltip>
+                        <el-button v-if="(selectedConfig?.managed_resources ?? 0) > 0" type="danger" plain
+                            :loading="applying" @click="runDestroy">
+                            <el-icon>
+                                <Delete />
+                            </el-icon>
+                            Destroy
+                        </el-button>
+                        <span v-if="selectedConfig" class="apply-meta">
+                            Managed resources: {{ selectedConfig.managed_resources ?? 0 }}
+                        </span>
                         <span v-if="selectedConfig?.last_apply_at" class="apply-meta">
-                            Last apply:
+                            Last {{ selectedConfig.last_apply_action ?? 'apply' }}:
                             <el-tag :type="selectedConfig.last_apply_status === 'success' ? 'success' : 'danger'"
                                 size="small" style="margin: 0 6px">
                                 {{ selectedConfig.last_apply_status }}
@@ -176,7 +186,7 @@
                         <el-icon class="is-loading">
                             <Loading />
                         </el-icon>
-                        Applying, please wait...
+                        Running terraform, please wait...
                     </div>
                     <el-input v-if="selectedConfig?.last_apply_output" v-model="selectedConfig.last_apply_output"
                         type="textarea" :rows="10" readonly resize="none"
@@ -434,8 +444,9 @@
             </div>
             <el-checkbox-group v-else v-model="selectedToolIds">
                 <div v-for="tool in tools" :key="tool.id" style="margin-bottom: 8px">
-                    <el-checkbox :value="tool.id">
+                    <el-checkbox :value="tool.id" :disabled="tool.is_required">
                         {{ tool.name }} <el-tag size="small" style="margin-left: 6px">v{{ tool.version }}</el-tag>
+                        <el-tag v-if="tool.is_required" size="small" type="info" style="margin-left: 6px">required</el-tag>
                     </el-checkbox>
                 </div>
             </el-checkbox-group>
@@ -464,6 +475,7 @@ interface Tool {
     id: number
     name: string
     version: string
+    is_required?: boolean
     cmd?: string
     init_cmd?: string
     output_format?: string
@@ -500,9 +512,11 @@ interface Config {
     id: number
     name: string
     is_scanned: boolean
+    last_apply_action: string | null
     last_apply_at: string | null
     last_apply_status: string | null
     last_apply_output: string
+    managed_resources: number
 }
 
 const configs = ref<Config[]>([])
@@ -606,6 +620,9 @@ async function confirmDelete() {
             ElMessage.success('Deleted')
             selectedConfig.value = null
             await fetchConfigs()
+        } else {
+            const err = await res.json().catch(() => ({}))
+            ElMessage.error(err.message ?? 'Failed to delete')
         }
     } catch {
         ElMessage.error('Failed to delete')
@@ -707,32 +724,51 @@ const applyBlockReason = computed(() => {
 })
 
 async function runApply() {
+    await runTerraform('apply')
+}
+
+async function runDestroy() {
     if (!selectedConfig.value) return
+    try {
+        await ElMessageBox.confirm(
+            `Destroy all ${selectedConfig.value.managed_resources} resource(s) managed by "${selectedConfig.value.name}"? This cannot be undone.`,
+            'Confirm Destroy',
+            { type: 'warning', confirmButtonText: 'Destroy', cancelButtonText: 'Cancel' },
+        )
+    } catch {
+        return
+    }
+    await runTerraform('destroy')
+}
+
+async function runTerraform(action: 'apply' | 'destroy') {
+    if (!selectedConfig.value) return
+    const label = action === 'apply' ? 'Apply' : 'Destroy'
     applying.value = true
     try {
         const res = await auth.apiFetch(
-            `${BASE}/autotf/tf-configs/${selectedConfig.value.id}/apply/`,
+            `${BASE}/autotf/tf-configs/${selectedConfig.value.id}/${action}/`,
             { method: 'POST' },
         )
         const json = await res.json()
         if (!res.ok) {
-            ElMessage.error(json.message ?? 'Apply failed')
+            ElMessage.error(json.message ?? `${label} failed`)
             return
         }
         const updated: Config = json.data
-        // update selectedConfig in-place so apply output is visible immediately
+        // update selectedConfig in-place so output is visible immediately
         selectedConfig.value = { ...selectedConfig.value, ...updated }
         // also sync configs list
         const idx = configs.value.findIndex((c) => c.id === updated.id)
         if (idx !== -1) configs.value[idx] = { ...configs.value[idx], ...updated }
 
         if (updated.last_apply_status === 'success') {
-            ElMessage.success('Apply succeeded')
+            ElMessage.success(`${label} succeeded`)
         } else {
-            ElMessage.error('Apply failed — check output below')
+            ElMessage.error(`${label} failed — check output below`)
         }
     } catch {
-        ElMessage.error('Network error during apply')
+        ElMessage.error(`Network error during ${action}`)
     } finally {
         applying.value = false
     }
@@ -822,6 +858,8 @@ async function openManualScan() {
         const res = await auth.apiFetch(`${BASE}/autotf/tf-tools/`)
         const json = await res.json()
         tools.value = json.data ?? []
+        // 必选工具（terraform_validate）默认勾选且不能取消，后端也会强制加入
+        selectedToolIds.value = tools.value.filter((t) => t.is_required).map((t) => t.id)
     } catch {
         ElMessage.error('Failed to fetch tools')
     } finally {

@@ -19,6 +19,8 @@ urlpatterns = [
          views.TerraformConfigManualScan.as_view(), name='tf-config-scan-manual'),
     path('tf-configs/<int:config_pk>/apply/',
          views.TerraformConfigApply.as_view(), name='tf-config-apply'),
+    path('tf-configs/<int:config_pk>/destroy/',
+         views.TerraformConfigDestroy.as_view(), name='tf-config-destroy'),
     path('tf-configs/<int:config_pk>/report/',
          views.ScanReportDetail.as_view(), name='tf-config-report'),
 

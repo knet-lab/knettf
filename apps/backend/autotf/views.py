@@ -128,6 +128,14 @@ class TerraformConfigApply(APIView, ResponseMixin):
         return self.success_response(TerraformConfigDetailSerializer(config).data)
 
 
+class TerraformConfigDestroy(APIView, ResponseMixin):
+    def post(self, request: common.Request, config_pk: int):
+        config = TerraformConfigService.get_config_by_id(config_pk)
+        check_owner(request, config.owner_id)
+        config = ApplyService.destroy(config)
+        return self.success_response(TerraformConfigDetailSerializer(config).data)
+
+
 class ScanReportDetail(APIView, ResponseMixin):
     def get(self, request: common.Request, config_pk: int):
         config = TerraformConfigService.get_config_by_id(config_pk)

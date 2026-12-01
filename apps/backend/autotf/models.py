@@ -25,7 +25,16 @@ class TerraformConfig(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
-    # Apply tracking
+    ACTION_APPLY   = 'apply'
+    ACTION_DESTROY = 'destroy'
+    ACTION_CHOICES = [
+        (ACTION_APPLY,   'Apply'),
+        (ACTION_DESTROY, 'Destroy'),
+    ]
+
+    # Apply / destroy tracking（last_apply_* 记录最近一次 apply 或 destroy）
+    last_apply_action = models.CharField(
+        max_length=10, choices=ACTION_CHOICES, null=True, blank=True)
     last_apply_at     = models.DateTimeField(null=True, blank=True)
     last_apply_status = models.CharField(
         max_length=10, choices=APPLY_STATUS_CHOICES, null=True, blank=True)
