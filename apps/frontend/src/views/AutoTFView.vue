@@ -327,7 +327,14 @@
 
                             <!-- checklist -->
                             <div class="check-list">
-                                <div v-if="!toolResult.items || toolResult.items.length === 0"
+                                <div v-if="toolResult.error" class="check-row check-high">
+                                    <span class="check-bullet">—</span>
+                                    <span class="check-desc">
+                                        <span class="check-detail">Tool failed to run: {{ toolResult.error }}</span>
+                                    </span>
+                                    <span class="check-status status-high">error</span>
+                                </div>
+                                <div v-else-if="!toolResult.items || toolResult.items.length === 0"
                                     class="check-row check-pass">
                                     <span class="check-bullet">—</span>
                                     <span class="check-desc">All checks passed</span>
@@ -350,7 +357,10 @@
                             <!-- result summary line -->
                             <div class="tool-result-line">
                                 <span class="result-label">result:</span>
-                                <template v-if="!toolResult.items || toolResult.items.length === 0">
+                                <template v-if="toolResult.error">
+                                    <span class="result-sev sev-high">tool error — scan incomplete</span>
+                                </template>
+                                <template v-else-if="!toolResult.items || toolResult.items.length === 0">
                                     <span class="result-clean">no issues found</span>
                                 </template>
                                 <template v-else>
@@ -468,6 +478,7 @@ interface FindingItem {
 
 interface ToolResult {
     items: FindingItem[]
+    error?: string
 }
 
 interface Report {
@@ -688,6 +699,7 @@ const canApply = computed(() => {
 })
 
 const applyBlockReason = computed(() => {
+    if (report.value?.status === 'failed') return 'Last scan failed (a tool did not run) — fix it and scan again'
     if (!selectedConfig.value?.is_scanned) return 'Run a scan first'
     if (!report.value || report.value.status !== 'done') return 'Scan must be complete'
     if ((report.value.result?.summary?.high ?? 0) > 0) return 'Fix all HIGH severity issues first'

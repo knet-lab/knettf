@@ -23,7 +23,7 @@
 
 **上传 / 编写配置 → 自动触发全量扫描 → 生成检测报告 → 通过后方可 apply**
 
-扫描工具当前仅使用 `terraform validate`，二进制路径由 `settings.TF_BIN` 提供。
+扫描工具由 `autotf_init` 登记（terraform_validate、tflint、checkov、tfsec、trivy）。terraform 路径由 `settings.TF_BIN` 提供：读环境变量 `TF_BIN`，未设置时用 PATH 里的 `terraform`。每个工具在独立临时目录中运行；任一工具运行失败或输出无法解析时，扫描状态记为 `failed`，不允许 apply。
 
 ---
 
@@ -259,4 +259,3 @@ npm run dev
 | 功能                | 说明                                                                 |
 | ------------------- | -------------------------------------------------------------------- |
 | Apply 实现          | 需与 K8s Cluster 配置联动，接口预留于 `POST /tf-configs/<pk>/apply/` |
-| `TF_BIN` 环境变量化 | 当前写死在 `settings.py`，生产环境改为从 env 读取                    |
