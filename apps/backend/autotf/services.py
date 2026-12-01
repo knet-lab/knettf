@@ -330,7 +330,7 @@ class ScanService:
             if os.path.isfile(sarif_file):
                 with open(sarif_file, encoding='utf-8') as f:
                     stdout = f.read()
-            result = ScanService._parse_sarif(stdout)
+            result = ScanService._parse_sarif(stdout, tool.severity_map or {})
         else:
             result = ScanService._parse_json(stdout, tool)
 
@@ -400,7 +400,14 @@ class ScanService:
         return {'items': items}
 
     @staticmethod
-    def _parse_sarif(stdout: str) -> dict:
+    def _parse_sarif(stdout: str, severity_map: dict | None = None) -> dict:
+        """Parse SARIF output.
+
+        severity_map (optional) overrides the level-based severity per rule:
+        {'<rule_id>': 'HIGH', '*': 'MEDIUM'} — exact rule id first, then '*', then SARIF level.
+        Needed for tools like open-source checkov, which marks every result level=error.
+        """
+        severity_map = severity_map or {}
         try:
             data = json.loads(stdout)
         except json.JSONDecodeError:
@@ -415,7 +422,11 @@ class ScanService:
             for result in run.get('results', []):
                 rule_id = result.get('ruleId', '')
                 level   = result.get('level', 'warning')
-                severity = SEV_MAP.get(level, 'MEDIUM')
+                severity = (
+                    severity_map.get(rule_id)
+                    or severity_map.get('*')
+                    or SEV_MAP.get(level, 'MEDIUM')
+                ).upper()
 
                 # description: prefer rule's shortDescription, fallback to result message
                 rule_meta = rules.get(rule_id, {})

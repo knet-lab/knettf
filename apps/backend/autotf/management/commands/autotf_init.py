@@ -4,6 +4,7 @@ import subprocess
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
+from autotf.checkov_severity import CHECKOV_SEVERITY_MAP
 from autotf.models import TerraformTool
 
 
@@ -65,7 +66,8 @@ def _build_tools() -> list:
             'cmd': f'{settings.AUTOTF_TOOLS_BIN}/checkov' + ' -d {target_dir} -o sarif --quiet',
             'init_cmd': '',
             'output_format': TerraformTool.OUTPUT_SARIF,
-            'items_path': '', 'severity_field': '', 'severity_map': {},
+            # 开源版 checkov 所有结果都是 level=error，按规则清单定级，见 autotf/checkov_severity.py
+            'items_path': '', 'severity_field': '', 'severity_map': CHECKOV_SEVERITY_MAP,
             'rule_id_field': '', 'description_field': '',
             'location_file_field': '', 'location_line_field': '',
         },

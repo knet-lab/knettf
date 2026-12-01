@@ -13,6 +13,7 @@
 - [前端接口调用](#前端接口调用)
 - [鉴权说明](#鉴权说明)
 - [Management Commands](#management-commands)
+- [已知问题](#已知问题)
 - [待开发](#待开发)
 
 ---
@@ -251,6 +252,31 @@ python manage.py runserver
 # 4. 启动前端（frontend/ 目录下）
 npm run dev
 ```
+
+---
+
+## 已知问题
+
+### checkov 没有严重级别（2026-12 发现，当前用规则清单定级）
+
+**现象**：开源版 checkov 不提供规则的严重级别：SARIF 输出里每条结果都是 `level: error`，JSON 输出里 `severity` 为 `None`。严重级别只有接入 Prisma Cloud（需要 API key）才有。原先按 SARIF level 映射，checkov 的每条结果都成了 HIGH。即使是已经做过加固的配置（非 root、只读文件系统、资源限制、探针齐全），也会因为 "Image should use digest"、"Image Pull Policy should be Always" 之类的问题被判为 HIGH，导致开启 checkov 后几乎无法 apply。
+
+**当前处理（试行）**：SARIF 工具也支持 `severity_map`，按 规则 ID → `*` 默认值 → SARIF level 的顺序决定级别。checkov 的默认表在 `autotf/checkov_severity.py`：
+
+- 清单内的规则为 HIGH，会阻止 apply：容器逃逸 / 宿主机访问（特权容器、hostNetwork/PID/IPC、allowPrivilegeEscalation、docker socket、CAP_SYS_ADMIN）、RBAC 通配符、IAM `*:*`、对公网开放的 SSH / RDP / 数据库 / S3、硬编码凭据
+- 其余规则为 MEDIUM，只展示，不阻止 apply
+
+`autotf_init` 和迁移 `0008_checkov_severity_map` 会写入这份默认表；迁移只处理 `severity_map` 为空的 checkov 记录。上线后在「TF Tools」管理页直接编辑 checkov 的 `severity_map`（JSON）即可调整，不用改代码。
+
+**待观察**：清单是否过宽或过窄，要在实际使用中根据被挡住和漏掉的情况调整。如果以后接入 Prisma Cloud 或换用自带严重级别的工具，可以去掉这份清单。
+
+### apply 后 terraform state 丢失
+
+apply 在临时目录中执行，结束后 `terraform.tfstate` 随目录删除。因此同一配置无法重复 apply（资源 already exists），修改后的 apply 不会更新或删除旧资源，也无法 destroy。需要给每份配置一个固定的 state 目录或远程后端。
+
+### 手动扫描可以不包含 terraform_validate
+
+只选 checkov / trivy 等安全扫描器时，语法错误的配置可能报 0 条并通过 apply 前的检查（apply 时 terraform 会报错失败，不会部署出错误内容）。
 
 ---
 
