@@ -774,3 +774,43 @@ class TflintRealTests(BaseAutotfTest):
         self.assertNotIn('error', r)
         rules = {i['rule_id'] for i in r['items']}
         self.assertIn('terraform_unused_declarations', rules)
+
+
+class SarifSeverityMapTests(BaseAutotfTest):
+    """开源版 checkov 所有结果都是 level=error，按 severity_map 定级。"""
+
+    SARIF = json.dumps({'runs': [{
+        'tool': {'driver': {'rules': []}},
+        'results': [
+            {'ruleId': 'CKV_K8S_16', 'level': 'error', 'message': {'text': 'privileged'}},
+            {'ruleId': 'CKV_K8S_43', 'level': 'error', 'message': {'text': 'digest'}},
+        ],
+    }]})
+
+    def _sev(self, severity_map):
+        r = ScanService._parse_sarif(self.SARIF, severity_map)
+        return {i['rule_id']: i['severity'] for i in r['items']}
+
+    def test_without_map_uses_sarif_level(self):
+        self.assertEqual(self._sev({}), {'CKV_K8S_16': 'HIGH', 'CKV_K8S_43': 'HIGH'})
+
+    def test_rule_map_with_default(self):
+        self.assertEqual(
+            self._sev({'*': 'MEDIUM', 'CKV_K8S_16': 'HIGH'}),
+            {'CKV_K8S_16': 'HIGH', 'CKV_K8S_43': 'MEDIUM'})
+
+    def test_seeded_checkov_map(self):
+        from .checkov_severity import CHECKOV_SEVERITY_MAP
+        self.assertEqual(
+            self._sev(CHECKOV_SEVERITY_MAP),
+            {'CKV_K8S_16': 'HIGH', 'CKV_K8S_43': 'MEDIUM'})
+
+    def test_run_tool_passes_tool_severity_map(self):
+        tool = TerraformTool(name='checkov', version='1', cmd='true',
+                             output_format=TerraformTool.OUTPUT_SARIF,
+                             severity_map={'*': 'LOW'})
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'results.sarif'), 'w') as f:
+                f.write(self.SARIF)
+            r = ScanService._run_tool(tool, d, os.path.join(d, 'main.tf'))
+        self.assertEqual({i['severity'] for i in r['items']}, {'LOW'})
