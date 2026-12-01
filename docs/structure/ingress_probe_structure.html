@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>入口探针结构图</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: 单栏长页 —— 顶部一句话论点，中间是可逐步播放的拓扑图（主角），下方是探针内部、现在与以后、阶段路线 */
+:root{
+  --bg:#f3f5f7; --surface:#ffffff; --fg:#17202a; --muted:#5a6672; --line:#c9d1d9; --grid:#e3e8ed;
+  --ext:#c2410c; --ext-soft:#fdeee5;
+  --gw:#0f766e; --gw-soft:#dcf2ef;
+  --k8s:#1d4ed8; --k8s-soft:#e2eafc;
+  --cloud:#7c3aed; --cloud-soft:#efe7fd;
+  --back:#b45309;
+  --font-body:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --font-mono:"JetBrains Mono",ui-monospace,"SFMono-Regular",Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0f1418; --surface:#172027; --fg:#e6ecf1; --muted:#97a3ae; --line:#33414c; --grid:#1f2a32;
+  --ext:#fb923c; --ext-soft:#3a2114; --gw:#2dd4bf; --gw-soft:#10302d; --k8s:#7aa2ff; --k8s-soft:#16244a;
+  --cloud:#b794f6; --cloud-soft:#2a1d45; --back:#fbbf24; color-scheme:dark }}
+:root[data-theme="dark"]{
+  --bg:#0f1418; --surface:#172027; --fg:#e6ecf1; --muted:#97a3ae; --line:#33414c; --grid:#1f2a32;
+  --ext:#fb923c; --ext-soft:#3a2114; --gw:#2dd4bf; --gw-soft:#10302d; --k8s:#7aa2ff; --k8s-soft:#16244a;
+  --cloud:#b794f6; --cloud-soft:#2a1d45; --back:#fbbf24; color-scheme:dark }
+
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size:15px;line-height:1.7}
+.envnote{margin-top:10px;font-size:13px;color:var(--muted);padding:8px 12px;border:1px dashed var(--line);border-radius:6px;max-width:68ch}
+.wrap{max-width:1080px;margin:0 auto;padding-block:40px 64px;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
+  display:flex;flex-direction:column;gap:48px}
+h1{font-size:clamp(26px,4vw,38px);font-weight:900;line-height:1.25;margin:0;text-wrap:balance;letter-spacing:.01em}
+h2{font-size:22px;font-weight:700;margin:0 0 4px;text-wrap:balance}
+p{margin:0;max-width:68ch}
+.lede{color:var(--muted);font-size:16px;margin-top:12px}
+.eyebrow{font-family:var(--font-mono);font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--gw);margin-bottom:8px}
+code,.mono{font-family:var(--font-mono);font-size:.88em}
+section{display:flex;flex-direction:column;gap:16px}
+
+/* roles legend */
+.roles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:20px}
+.role{padding:12px 14px;border-radius:8px;background:var(--surface);border:1px solid var(--line);min-width:0}
+.role b{display:block;font-size:14px}
+.role span{display:block;color:var(--muted);font-size:13px;line-height:1.5}
+.role i{font-style:normal;font-family:var(--font-mono);font-size:11px;letter-spacing:.08em}
+.role.ext i{color:var(--ext)} .role.gw i{color:var(--gw)} .role.k8s i{color:var(--k8s)} .role.cloud i{color:var(--cloud)}
+@media (max-width:720px){.roles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* player */
+.player{background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.seg button{all:unset;cursor:pointer;padding:6px 12px;font-size:13px;color:var(--muted)}
+.seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+.seg button:focus-visible,.ctrl button:focus-visible,label.tg:focus-within{outline:2px solid var(--gw);outline-offset:2px}
+label.tg{display:inline-flex;gap:8px;align-items:center;font-size:13px;color:var(--muted);cursor:pointer}
+.ctrl{display:flex;gap:8px;align-items:center}
+.ctrl button{all:unset;cursor:pointer;padding:6px 14px;border-radius:7px;border:1px solid var(--line);font-size:13px}
+.ctrl button.primary{background:var(--gw);border-color:var(--gw);color:var(--surface);font-weight:700}
+.ctrl button:disabled{opacity:.4;cursor:default}
+.ctrl .count{font-family:var(--font-mono);font-size:12px;color:var(--muted);min-width:44px;text-align:center}
+
+.diagram{overflow-x:auto;background:
+  linear-gradient(var(--grid) 1px,transparent 1px) 0 0/24px 24px,
+  linear-gradient(90deg,var(--grid) 1px,transparent 1px) 0 0/24px 24px, var(--bg)}
+svg{display:block;width:100%;min-width:760px;height:auto}
+svg text{font-family:var(--font-body);fill:var(--fg)}
+svg .t-mono{font-family:var(--font-mono);font-size:11px;fill:var(--muted)}
+svg .lane{font-size:13px;font-weight:700}
+svg .node rect{stroke-width:1.5;transition:opacity .3s, stroke-width .3s}
+svg .node text{font-size:13px;font-weight:500}
+svg .node.dim{opacity:.28}
+svg .node.hl rect{stroke-width:3.5}
+svg .wire{stroke:var(--line);stroke-width:2;fill:none}
+svg .wire.up{stroke:var(--cloud);stroke-dasharray:5 5;opacity:.7}
+#phys rect{fill:none;stroke:var(--fg);stroke-width:1.5;stroke-dasharray:8 6;opacity:.55}
+#phys text{font-size:12px;font-weight:700}
+
+.readout{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);border-top:1px solid var(--line)}
+.readout>div{padding:16px;min-width:0}
+.readout>div+div{border-left:1px solid var(--line)}
+@media (max-width:760px){.readout{grid-template-columns:1fr}.readout>div+div{border-left:0;border-top:1px solid var(--line)}}
+.step-title{font-weight:700;font-size:16px;margin-bottom:4px}
+.step-body{color:var(--muted);font-size:14px}
+.pkt{margin-top:12px;font-family:var(--font-mono);font-size:12.5px;padding:8px 10px;border-radius:6px;background:var(--bg);overflow-x:auto;white-space:nowrap}
+.pkt .dir{font-weight:600}
+.k{font-size:12px;color:var(--muted);letter-spacing:.06em;margin-bottom:6px}
+.ftable{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-family:var(--font-mono);font-size:12px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:400}
+td.bump{background:var(--gw-soft);color:var(--gw);font-weight:600}
+.empty{color:var(--muted);font-size:13px;font-family:var(--font-body)}
+.where{margin-top:8px;font-size:13px;color:var(--muted)}
+
+/* probe internals */
+.halves{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:stretch}
+.half{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px 18px;min-width:0}
+.half h3{margin:0 0 2px;font-size:16px}
+.half .sub{font-family:var(--font-mono);font-size:12px;color:var(--muted);margin-bottom:10px}
+.half ul{margin:0;padding-left:1.1em;display:flex;flex-direction:column;gap:4px;font-size:14px}
+.half.kern{border-top:3px solid var(--gw)} .half.user{border-top:3px solid var(--k8s)}
+.bridge{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:4px;color:var(--muted);font-size:12px;text-align:center}
+.bridge .arrow{font-size:22px;color:var(--gw)}
+@media (max-width:720px){.halves{grid-template-columns:1fr}.bridge{flex-direction:row}.bridge .arrow{transform:rotate(90deg)}}
+
+/* compare */
+.cmp{display:flex;flex-direction:column;gap:10px}
+.row{display:grid;grid-template-columns:88px minmax(0,1fr);gap:14px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.row .tag{font-weight:700;font-size:14px}
+.chain{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px}
+.chip{padding:3px 10px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
+.chip.obs{border-color:var(--gw);background:var(--gw-soft);color:var(--gw);font-weight:700}
+.chip.obs-old{border-color:var(--k8s);background:var(--k8s-soft);color:var(--k8s);font-weight:700}
+.chain .sep{color:var(--muted)}
+.takeaways{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.takeaways div{padding:12px 14px;border-left:3px solid var(--gw);background:var(--surface);border-radius:0 8px 8px 0;font-size:14px;min-width:0}
+@media (max-width:640px){.takeaways{grid-template-columns:1fr}.row{grid-template-columns:1fr}}
+
+/* phases */
+ol.phases{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:0;border-left:2px solid var(--line);margin-left:12px}
+ol.phases li{position:relative;padding:0 0 18px 26px}
+ol.phases li::before{content:attr(data-n);position:absolute;left:-13px;top:0;width:24px;height:24px;border-radius:50%;
+  background:var(--surface);border:2px solid var(--line);font-family:var(--font-mono);font-size:12px;display:grid;place-items:center}
+ol.phases li.next::before{border-color:var(--gw);background:var(--gw);color:var(--surface)}
+ol.phases b{font-size:15px}
+ol.phases span{display:block;color:var(--muted);font-size:14px}
+.note{font-size:13px;color:var(--muted)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">knettf · 入口检测结构</div>
+    <h1>观测点从集群里面，挪到外部流量进来的那道门上</h1>
+    <p class="lede">一台宿主机同时扮演了三个角色。看结构时先按逻辑角色拆开，物理上挤在一起只是资源所限。下面的图可以一步一步播放一个 TCP 包的来回，看探针在哪里、看到了什么。</p>
+    <div class="roles">
+      <div class="role ext"><i>① 外部</i><b>攻击机 / 正常用户</b><span>实验室局域网里的其他机器，扮演公网</span></div>
+      <div class="role gw"><i>② 入口网关</i><b>宿主机 enp6s0 + VIP</b><span>扮演云上的 LB / 边缘网关，探针装在这里</span></div>
+      <div class="role k8s"><i>③ 被保护的集群</i><b>5 台 VM · K8s</b><span>扮演用户的业务集群，Cilium 只管转发</span></div>
+      <div class="role cloud"><i>④ 云</i><b>NetSentinel 后端</b><span>扮演 SaaS 平台，经 Cloudflare 对外</span></div>
+    </div>
+  </header>
+
+  <section aria-labelledby="walk">
+    <div>
+      <h2 id="walk">一个包的来回</h2>
+      <p class="note">切换"以后 / 现在"对比两种观测方式；勾选"物理边界"看哪些东西其实在同一台机器上。</p>
+    </div>
+    <div class="player">
+      <div class="bar">
+        <div class="seg" role="group" aria-label="观测方式">
+          <button type="button" id="m-new" aria-pressed="true">以后：入口探针</button>
+          <button type="button" id="m-old" aria-pressed="false">现在：集群内 Hubble</button>
+        </div>
+        <label class="tg"><input type="checkbox" id="phys-tg"> 显示物理边界</label>
+        <div class="ctrl">
+          <button type="button" id="prev">上一步</button>
+          <span class="count" id="count">1 / 11</span>
+          <button type="button" id="next" class="primary">下一步</button>
+          <button type="button" id="play">自动播放</button>
+        </div>
+      </div>
+      <div class="diagram">
+        <svg viewBox="0 0 1000 470" role="img" aria-label="外部、入口网关、集群、云四个角色的拓扑图，带一个可移动的数据包">
+          <!-- lanes -->
+          <g>
+            <rect x="12" y="12" width="210" height="446" rx="10" fill="var(--ext-soft)" opacity=".55"/>
+            <rect x="240" y="12" width="230" height="446" rx="10" fill="var(--gw-soft)" opacity=".55"/>
+            <rect x="488" y="12" width="250" height="446" rx="10" fill="var(--k8s-soft)" opacity=".55"/>
+            <rect x="756" y="12" width="232" height="446" rx="10" fill="var(--cloud-soft)" opacity=".55"/>
+            <text class="lane" x="28" y="40" style="fill:var(--ext)">① 外部 · 局域网</text>
+            <text class="lane" x="256" y="40" style="fill:var(--gw)">② 入口网关 · 宿主机</text>
+            <text class="lane" x="504" y="40" style="fill:var(--k8s)">③ 集群 · 5 台 VM</text>
+            <text class="lane" x="772" y="40" style="fill:var(--cloud)">④ 云 · NetSentinel</text>
+          </g>
+          <!-- wires -->
+          <path class="wire" d="M190 122 H260"/>
+          <path class="wire" d="M190 212 C225 212 225 130 260 130"/>
+          <path class="wire" d="M350 160 V172"/>
+          <path class="wire" d="M350 222 V242"/>
+          <path class="wire" d="M440 266 H510"/>
+          <path class="wire" d="M610 290 V312"/>
+          <path class="wire" d="M610 360 V382"/>
+          <path class="wire up" id="w-probe-be" d="M440 196 C600 196 640 150 780 126"/>
+          <path class="wire up" id="w-hub-be" d="M710 120 H780"/>
+          <path class="wire up" d="M610 312 C580 250 580 180 610 150" id="w-vm-hub"/>
+          <path class="wire" d="M875 162 V200"/>
+
+          <g class="node" id="n-att"><rect x="40" y="92" width="150" height="60" rx="8" fill="var(--surface)" stroke="var(--ext)"/>
+            <text x="115" y="117" text-anchor="middle">攻击机</text><text class="t-mono" x="115" y="138" text-anchor="middle">192.168.0.50</text></g>
+          <g class="node" id="n-usr"><rect x="40" y="182" width="150" height="60" rx="8" fill="var(--surface)" stroke="var(--ext)"/>
+            <text x="115" y="207" text-anchor="middle">正常用户</text><text class="t-mono" x="115" y="228" text-anchor="middle">192.168.0.x</text></g>
+          <text class="t-mono" x="28" y="290">静态路由</text>
+          <text class="t-mono" x="28" y="306">10.200.0.0/24</text>
+          <text class="t-mono" x="28" y="322">via 192.168.0.247</text>
+
+          <g class="node" id="n-nic"><rect x="260" y="92" width="180" height="68" rx="8" fill="var(--surface)" stroke="var(--gw)"/>
+            <text x="350" y="117" text-anchor="middle">网卡 enp6s0</text><text class="t-mono" x="350" y="138" text-anchor="middle">VIP 10.200.0.10:80</text></g>
+          <g class="node" id="n-probe"><rect x="260" y="172" width="180" height="50" rx="8" fill="var(--gw)" stroke="var(--gw)"/>
+            <text x="350" y="194" text-anchor="middle" style="fill:var(--surface);font-weight:700">探针</text>
+            <text x="350" y="212" text-anchor="middle" style="fill:var(--surface);font-size:11px">eBPF · 入方向 + 出方向</text></g>
+          <g class="node" id="n-dnat"><rect x="260" y="242" width="180" height="50" rx="8" fill="var(--surface)" stroke="var(--gw)"/>
+            <text x="350" y="264" text-anchor="middle">防火墙 DNAT</text><text class="t-mono" x="350" y="282" text-anchor="middle">VIP → 192.168.100.205</text></g>
+
+          <g class="node" id="n-hub"><rect x="510" y="92" width="200" height="58" rx="8" fill="var(--surface)" stroke="var(--k8s)"/>
+            <text x="610" y="116" text-anchor="middle">Hubble → flow-shipper</text><text class="t-mono" x="610" y="136" text-anchor="middle">→ Kafka</text></g>
+          <g class="node" id="n-br"><rect x="510" y="242" width="200" height="48" rx="8" fill="var(--surface)" stroke="var(--k8s)"/>
+            <text x="610" y="264" text-anchor="middle">网桥 virbr-k8s</text><text class="t-mono" x="610" y="281" text-anchor="middle">192.168.100.1</text></g>
+          <g class="node" id="n-vm"><rect x="510" y="312" width="200" height="48" rx="8" fill="var(--surface)" stroke="var(--k8s)"/>
+            <text x="610" y="334" text-anchor="middle">节点 VM · Cilium</text><text class="t-mono" x="610" y="351" text-anchor="middle">负责转发</text></g>
+          <g class="node" id="n-pod"><rect x="510" y="382" width="200" height="48" rx="8" fill="var(--surface)" stroke="var(--k8s)"/>
+            <text x="610" y="404" text-anchor="middle">Online Boutique Pod</text><text class="t-mono" x="610" y="421" text-anchor="middle">10.244.2.17:8080</text></g>
+
+          <g class="node" id="n-be"><rect x="780" y="92" width="190" height="70" rx="8" fill="var(--surface)" stroke="var(--cloud)"/>
+            <text x="875" y="118" text-anchor="middle">后端 · 模型检测</text><text class="t-mono" x="875" y="140" text-anchor="middle">存库 / 告警</text></g>
+          <g class="node" id="n-fe"><rect x="780" y="200" width="190" height="50" rx="8" fill="var(--surface)" stroke="var(--cloud)"/>
+            <text x="875" y="222" text-anchor="middle">前端 knettf.com</text><text class="t-mono" x="875" y="240" text-anchor="middle">经 Cloudflare Tunnel</text></g>
+          <text class="t-mono" x="772" y="300">tunnel 是宿主机主动</text>
+          <text class="t-mono" x="772" y="316">向外连 Cloudflare，</text>
+          <text class="t-mono" x="772" y="332">不开入站端口</text>
+
+          <g id="phys" hidden>
+            <rect x="234" y="52" width="760" height="412" rx="14"/>
+            <text x="250" y="452">物理上：② ③ ④ 都在同一台宿主机 192.168.0.247（56 核 / 125G）</text>
+          </g>
+
+          <g id="pkt">
+            <circle r="11" id="pkt-c" fill="var(--ext)" stroke="var(--surface)" stroke-width="3"/>
+            <text id="pkt-t" text-anchor="middle" dy="4" style="font-size:9px;font-weight:700;fill:var(--surface);font-family:var(--font-mono)">SYN</text>
+          </g>
+        </svg>
+      </div>
+      <div class="readout">
+        <div>
+          <div class="step-title" id="s-title"></div>
+          <div class="step-body" id="s-body"></div>
+          <div class="pkt" id="s-pkt"></div>
+        </div>
+        <div>
+          <div class="k">流表里的这条流</div>
+          <div class="ftable" id="s-flow"></div>
+          <div class="where" id="s-where"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="inside">
+    <div>
+      <h2 id="inside">探针内部分两半</h2>
+      <p class="note">都跑在宿主机上。内核那半越简单越快，复杂逻辑全放在用户态，出错也不会影响网络。</p>
+    </div>
+    <div class="halves">
+      <div class="half kern">
+        <h3>内核侧 · eBPF 程序</h3>
+        <div class="sub">C 语言 · 用 TCX 挂在 enp6s0 入/出方向</div>
+        <ul>
+          <li>每个包按五元组找到所属的流</li>
+          <li>更新包数、字节数、首末包时间、相邻包间隔</li>
+          <li>累计 SYN / ACK / FIN / RST / PSH / URG</li>
+          <li>只统计，不改包，也不丢包</li>
+        </ul>
+      </div>
+      <div class="bridge"><span class="arrow">→</span><span>BPF map<br>（流表）</span></div>
+      <div class="half user">
+        <h3>用户态 · 探针主程序</h3>
+        <div class="sub">Go + cilium/ebpf 库（和 Cilium 网络插件无关）</div>
+        <ul>
+          <li>定期读流表</li>
+          <li>按切流规则判断流是否结束（RST、FIN、空闲 60 秒…）</li>
+          <li>算出流特征：35 个里 30 个原样保留，5 个和 Cilium 绑定的要重新定义</li>
+          <li>上报：先写现有 Kafka，以后直接推云端</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="cmp">
+    <div><h2 id="cmp">现在和以后，差在哪</h2></div>
+    <div class="cmp">
+      <div class="row"><div class="tag">现在</div>
+        <div class="chain"><span class="chip">外部</span><span class="sep">→</span><span class="chip">宿主机</span><span class="sep">→</span><span class="chip">VM</span><span class="sep">→</span><span class="chip obs-old">Cilium/Hubble 看包</span><span class="sep">→</span><span class="chip">flow-shipper</span><span class="sep">→</span><span class="chip">Kafka</span><span class="sep">→</span><span class="chip">后端拼流算特征</span><span class="sep">→</span><span class="chip">模型</span></div></div>
+      <div class="row"><div class="tag">以后</div>
+        <div class="chain"><span class="chip">外部</span><span class="sep">→</span><span class="chip obs">入口探针：看包 + 算特征</span><span class="sep">→</span><span class="chip">上报</span><span class="sep">→</span><span class="chip">后端</span><span class="sep">→</span><span class="chip">模型</span><span class="sep">·</span><span class="note">包本身继续 DNAT → VM → Cilium 转发</span></div></div>
+    </div>
+    <div class="takeaways">
+      <div><b>观测点前移。</b>探针在 DNAT 之前和之后各看一次，记下的永远是"攻击机 ↔ VIP"这对原始地址，和攻击者眼里的一样。集群内部看到的已经被改写过。</div>
+      <div><b>算特征前移。</b>拼流和特征计算从后端搬到探针里，只上传特征，不传原始包。后端的模型、存库、前端不变。</div>
+      <div><b>不依赖 Cilium。</b>探针只和宿主机的网卡、内核打交道。Cilium 继续当集群的网络插件，可以当黑盒看待。</div>
+      <div><b>多入口自然扩展。</b>每个入口各装一份探针，云端汇总后才能看出跨入口的分布式攻击。</div>
+    </div>
+  </section>
+
+  <section aria-labelledby="ph">
+    <div><h2 id="ph">按阶段推进</h2><p class="note">每一步做完系统都能正常运行。</p></div>
+    <ol class="phases">
+      <li data-n="0" class="next"><b>接入真实外部流量</b><span>宿主机配 VIP + DNAT，攻击机加静态路由。只改网络配置，不改代码；现有 Hubble 链路就能检测局域网攻击机的真实流量。</span></li>
+      <li data-n="1"><b>入口 eBPF 探针</b><span>挂在 enp6s0 上，和 Hubble 链路并行，直接对比两种检测；同时起草数据规范 v2，模型方据此重训。</span></li>
+      <li data-n="2"><b>云端接入</b><span>探针主动推送到云端（HTTPS + token），平台生成安装命令，替代上传 kubeconfig。</span></li>
+      <li data-n="3"><b>多入口 + DDoS</b><span>攻击机兼任入口；闲置的 enp7s0 直连攻击机做线速压测，和线上出口物理隔离；云端做跨入口关联。</span></li>
+      <li data-n="4"><b>分发中心</b><span>探针打成 OCI 制品（eBPF + WASM），支持热更新；可选 XDP 拦截。</span></li>
+    </ol>
+  </section>
+</div>
+
+<script>
+(function(){
+  const P={att:[115,122],usr:[115,212],nic:[350,126],probe:[350,197],dnat:[350,267],br:[610,266],vm:[610,336],pod:[610,406],hub:[610,121],be:[875,127],fe:[875,225]};
+  const A="192.168.0.50:51234", V="10.200.0.10:80", S="192.168.100.205:80", POD="10.244.2.17:8080";
+  const steps=[
+    {r:["att"],dir:"go",lab:"SYN",pkt:[A,V,"SYN"],hl:["att"],
+     t:"攻击机发出 SYN",b:"目的地址是 VIP。攻击机上那条静态路由，把发往 10.200.0.0/24 的包交给宿主机 192.168.0.247。",flow:null},
+    {r:["att","nic","probe"],dir:"go",lab:"SYN",pkt:[A,V,"SYN"],hl:["nic","probe"],
+     t:"到达入口网卡，探针入方向记一笔",b:"包刚进宿主机、还没被改写，探针就看到了它。按五元组在流表里新建一条流。",
+     flow:{s:A,d:V,fwd:1,bwd:0,syn:1,ack:0,fin:0,bump:["fwd","syn"]},where:"观测点：宿主机 enp6s0 入方向（DNAT 之前）",
+     old:{r:["att","nic"],t:"到达入口网卡",b:"现在入口上没有探针，这一步什么都不记录。",hl:["nic"],flow:null,where:"入口：无观测"}},
+    {r:["probe","dnat"],dir:"go",lab:"SYN",pkt:[A,S,"SYN"],hl:["dnat"],
+     t:"防火墙做 DNAT",b:"目的地址从 VIP 改成集群服务的地址。探针在这之前已经看过包，记下的是原始地址。",keep:true,
+     old:{r:["nic","dnat"],keep:true}},
+    {r:["dnat","br","vm","pod"],dir:"go",lab:"SYN",pkt:[A,POD,"SYN"],hl:["br","vm","pod"],
+     t:"进入集群，Cilium 转给 Pod",b:"经 virbr-k8s 网桥进入节点 VM，Cilium 做负载均衡，转给 Online Boutique 的 Pod。集群内部怎么转，探针不关心。",keep:true,
+     old:{t:"进入集群，Hubble 在节点上记下这个包",b:"Cilium 转发的同时，Hubble 记下事件。此时目的地址已经是 Pod 地址，经过了 DNAT 和负载均衡，看不到 VIP。",hl:["vm","hub","pod"],
+       flow:{s:A,d:POD,fwd:1,bwd:0,syn:1,ack:0,fin:0,bump:["fwd","syn"]},where:"观测点：节点 VM 内（DNAT、负载均衡之后）"}},
+    {r:["pod"],dir:"back",lab:"S/A",pkt:[POD,A,"SYN-ACK"],hl:["pod"],
+     t:"Pod 回 SYN-ACK",b:"回包从 Pod 出发，原路返回。",keep:true,
+     old:{t:"Pod 回 SYN-ACK，Hubble 再记一笔",hl:["pod","vm","hub"],flow:{s:A,d:POD,fwd:1,bwd:1,syn:2,ack:1,fin:0,bump:["bwd","syn","ack"]},where:"观测点：节点 VM 内"}},
+    {r:["pod","vm","br","dnat"],dir:"back",lab:"S/A",pkt:[V,A,"SYN-ACK"],hl:["dnat"],
+     t:"回到宿主机，源地址改回 VIP",b:"防火墙按连接记录把源地址自动改回 10.200.0.10，攻击机看到的始终是 VIP。",keep:true},
+    {r:["dnat","probe","nic"],dir:"back",lab:"S/A",pkt:[V,A,"SYN-ACK"],hl:["probe","nic"],
+     t:"从入口网卡发出，探针出方向记进同一条流",b:"出方向看到的是 VIP → 攻击机，正好是同一对地址的反方向，归到同一条流里，记为响应方发出的包。",
+     flow:{s:A,d:V,fwd:1,bwd:1,syn:2,ack:1,fin:0,bump:["bwd","syn","ack"]},where:"观测点：宿主机 enp6s0 出方向（还原地址之后）",
+     old:{r:["dnat","nic"],t:"从入口网卡发出",b:"入口上没有探针，这一步不记录。流表里仍是 Hubble 在节点上记下的那条。",hl:["nic"],
+       flow:{s:A,d:POD,fwd:1,bwd:1,syn:2,ack:1,fin:0,bump:[]},where:"入口：无观测"}},
+    {r:["nic","att"],dir:"back",lab:"S/A",pkt:[V,A,"SYN-ACK"],hl:["att"],
+     t:"回到攻击机",b:"之后的 ACK、请求、响应、FIN 都重复这个来回，流表里这一条不断累加。",keep:true},
+    {r:["att","nic","probe"],dir:"go",lab:"FIN",pkt:[A,V,"…ACK / 数据 / FIN"],hl:["probe"],
+     t:"连接结束，探针算出特征",b:"双方都发过 FIN 后，用户态程序判定这条流结束，从流表取出统计量，算出时长、包间隔均值/标准差、各标志计数等特征。",
+     flow:{s:A,d:V,fwd:7,bwd:6,syn:2,ack:12,fin:2,bump:["fwd","bwd","ack","fin"]},where:"flow_duration、iat_mean、iat_std、syn_ratio… 在探针里算完",
+     old:{r:["att","nic","dnat","br","vm","hub"],t:"连接结束",b:"Hubble 只吐出逐包事件，还不是流。拼流和算特征要等后端来做。",hl:["hub"],
+       flow:{s:A,d:POD,fwd:7,bwd:6,syn:2,ack:12,fin:2,bump:["fwd","bwd","ack","fin"]},where:"此时还只是一串逐包事件"}},
+    {r:["probe","be"],dir:"up",lab:"特征",pkt:["探针","后端","一条流的特征"],hl:["probe","be"],
+     t:"上报到云端",b:"只传特征，不传原始包。阶段 1 先写进现有 Kafka，阶段 2 改成探针主动推到云端。",keep:true,
+     old:{r:["hub","be"],t:"经 Kafka 回到后端",b:"Hubble 事件经 flow-shipper 写进集群里的 Kafka，后端从外部连进 Kafka 读出来，再拼流、算特征。",hl:["hub","be"],keep:true,pkt:["flow-shipper","后端","逐包事件"]}},
+    {r:["be","fe"],dir:"up",lab:"结果",pkt:["后端","前端","检测结果"],hl:["be","fe"],
+     t:"模型判断，结果上前端",b:"这一段两种方式完全一样：模型打分、存库、前端展示和告警。",keep:true}
+  ];
+  const ids=["att","usr","nic","probe","dnat","hub","br","vm","pod","be","fe"];
+  let mode="new", i=0, cur=P.att.slice(), anim=null, timer=null, lastFlow=null;
+  const $=s=>document.getElementById(s);
+  const reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function view(k){const s=steps[k];return mode==="old"&&s.old?Object.assign({},s,s.old):s;}
+  function resolveFlow(k){ // walk back to the most recent explicit flow
+    for(let j=k;j>=0;j--){const v=view(j);if(Object.prototype.hasOwnProperty.call(v,"flow"))return {f:v.flow,where:v.where,fresh:j===k};}
+    return {f:null};
+  }
+  function renderFlow(k){
+    const {f,where,fresh}=resolveFlow(k);
+    if(!f){$("s-flow").innerHTML='<div class="empty">'+(mode==="old"?"入口上没有探针，这里还没有记录。":"还没有记录。")+'</div>';$("s-where").textContent=view(k).where||"";return;}
+    const cell=(key,val)=>'<td'+(fresh&&f.bump&&f.bump.includes(key)?' class="bump"':'')+'>'+val+'</td>';
+    $("s-flow").innerHTML='<table><thead><tr><th>发起方</th><th>响应方</th><th>fwd</th><th>bwd</th><th>SYN</th><th>ACK</th><th>FIN</th></tr></thead><tbody><tr><td>'+f.s+'</td><td>'+f.d+'</td>'+cell("fwd",f.fwd)+cell("bwd",f.bwd)+cell("syn",f.syn)+cell("ack",f.ack)+cell("fin",f.fin)+'</tr></tbody></table>';
+    $("s-where").textContent=where||"";
+  }
+  function move(route){
+    const pts=route.map(k=>P[k]);
+    if(anim)cancelAnimationFrame(anim);
+    const path=[cur.slice()].concat(pts);
+    const segs=[];let total=0;
+    for(let j=1;j<path.length;j++){const d=Math.hypot(path[j][0]-path[j-1][0],path[j][1]-path[j-1][1]);segs.push(d);total+=d;}
+    const end=path[path.length-1];
+    if(reduce||total<1){place(end);return;}
+    const dur=Math.min(1400,350+total*1.6),t0=performance.now();
+    function f(now){
+      let p=Math.min(1,(now-t0)/dur);p=p<.5?2*p*p:1-Math.pow(-2*p+2,2)/2;
+      let dist=p*total,j=0;while(j<segs.length-1&&dist>segs[j]){dist-=segs[j];j++;}
+      const a=path[j],b=path[j+1],q=segs[j]?Math.min(1,dist/segs[j]):1;
+      place([a[0]+(b[0]-a[0])*q,a[1]+(b[1]-a[1])*q]);
+      if(p<1)anim=requestAnimationFrame(f);
+    }
+    anim=requestAnimationFrame(f);
+  }
+  function place(xy){cur=xy.slice();$("pkt-c").setAttribute("cx",xy[0]);$("pkt-c").setAttribute("cy",xy[1]);$("pkt-t").setAttribute("x",xy[0]);$("pkt-t").setAttribute("y",xy[1]);}
+  function render(animate){
+    const v=view(i);
+    $("s-title").textContent=v.t;$("s-body").textContent=v.b||"";
+    const arrow=v.dir==="up"?"⇢":"→";
+    $("s-pkt").innerHTML='<span class="dir" style="color:var('+(v.dir==="back"?"--back":v.dir==="up"?"--cloud":"--ext")+')">'+(v.dir==="back"?"回程":v.dir==="up"?"上报":"去程")+'</span>　'+v.pkt[0]+' '+arrow+' '+v.pkt[1]+'　<b>'+v.pkt[2]+'</b>';
+    $("pkt-c").setAttribute("fill","var("+(v.dir==="back"?"--back":v.dir==="up"?"--cloud":"--ext")+")");
+    $("pkt-t").textContent=v.lab;
+    ids.forEach(id=>{const n=$("n-"+id);n.classList.toggle("hl",v.hl.includes(id));
+      const dim=(mode==="old"&&id==="probe")||(mode==="new"&&id==="hub");n.classList.toggle("dim",dim);});
+    $("w-probe-be").style.opacity=mode==="new"?"":".15";
+    $("w-hub-be").style.opacity=mode==="old"?"":".15";$("w-vm-hub").style.opacity=mode==="old"?"":".15";
+    renderFlow(i);
+    $("count").textContent=(i+1)+" / "+steps.length;
+    $("prev").disabled=i===0;$("next").disabled=i===steps.length-1;
+    if(animate)move(v.r);else place(P[v.r[v.r.length-1]]);
+  }
+  function go(k){i=Math.max(0,Math.min(steps.length-1,k));render(true);}
+  function stop(){if(timer){clearInterval(timer);timer=null;$("play").textContent="自动播放";}}
+  $("next").onclick=()=>{stop();go(i+1);};
+  $("prev").onclick=()=>{stop();const k=i-1;i=k;place(P[view(Math.max(0,k-1)).r.slice(-1)[0]]);go(k);};
+  $("play").onclick=()=>{
+    if(timer){stop();return;}
+    if(i===steps.length-1){i=0;place(P.att);render(false);}
+    $("play").textContent="暂停";
+    timer=setInterval(()=>{if(i>=steps.length-1){stop();return;}go(i+1);},2400);
+  };
+  function setMode(m){mode=m;$("m-new").setAttribute("aria-pressed",m==="new");$("m-old").setAttribute("aria-pressed",m==="old");render(false);}
+  $("m-new").onclick=()=>setMode("new");$("m-old").onclick=()=>setMode("old");
+  $("phys-tg").onchange=e=>{$("phys").hidden=!e.target.checked;};
+  document.addEventListener("keydown",e=>{if(e.target.tagName==="INPUT")return;if(e.key==="ArrowRight"){stop();go(i+1);}if(e.key==="ArrowLeft"&&i>0){$("prev").click();}});
+  place(P.att);render(false);
+})();
+</script>
