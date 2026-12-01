@@ -1,5 +1,8 @@
+import json
+import os
 import shutil
 import tempfile
+import unittest
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -11,7 +14,7 @@ from rest_framework.test import APITestCase
 
 from kcore.models import User
 from .models import ScanReport, TerraformConfig, TerraformTool
-from .services import TerraformConfigService
+from .services import ScanService, TerraformConfigService
 
 
 TF_CONTENT = 'resource "aws_instance" "example" {\n  ami = "ami-0c55b159cbfafe1f0"\n}'
@@ -515,7 +518,28 @@ class ApplyTests(BaseAutotfTest):
             scanned_at=timezone.now(),
         )
         report.tools.set([self.tool])
+        self.config.is_scanned = True
+        self.config.save(update_fields=['is_scanned'])
         return report
+
+    @patch('autotf.services.subprocess.run')
+    def test_apply_rejected_when_content_changed_after_scan(self, mock_run):
+        self._make_clean_report()
+        resp = self.client.put(
+            reverse('tf-config-detail', kwargs={'config_pk': self.config.pk}),
+            {'content': 'resource "x" "y" {}'}, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        resp = self.client.post(self.url)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        mock_run.assert_not_called()
+
+    def test_apply_rejected_when_scan_failed(self):
+        ScanReport.objects.create(
+            config=self.config, status=ScanReport.FAILED,
+            result={'summary': {'high': 0, 'medium': 0, 'low': 0}, 'tools': {}},
+            scanned_at=timezone.now())
+        resp = self.client.post(self.url)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_apply_no_report_returns_400(self):
         resp = self.client.post(self.url)
@@ -644,3 +668,109 @@ class ReportPDFTests(BaseAutotfTest):
         url = reverse('tf-config-report-pdf', kwargs={'config_pk': 9999})
         resp = self.client.get(url, {'token': self._token()})
         self.assertEqual(resp.status_code, 404)
+
+
+# ── Scan execution (real ScanService._execute, tools stubbed) ─────────────────
+
+class ScanExecuteTests(BaseAutotfTest):
+    def setUp(self):
+        super().setUp()
+        self.config = self.create_config()
+        self.tool2 = TerraformTool.objects.create(
+            name='trivy', version='1', is_enabled=True,
+            cmd='x', output_format=TerraformTool.OUTPUT_SARIF)
+
+    def _run(self, fake_run_tool):
+        with patch.object(ScanService, '_run_tool', side_effect=fake_run_tool):
+            ScanService._execute(self.config, [self.tool, self.tool2])
+        self.config.refresh_from_db()
+        return ScanReport.objects.get(config=self.config)
+
+    def test_each_tool_gets_its_own_directory(self):
+        seen = []
+
+        def fake(tool, target_dir, target_file):
+            # 模拟 checkov 在目录里留下 results.sarif
+            seen.append(sorted(os.listdir(target_dir)))
+            open(os.path.join(target_dir, 'results.sarif'), 'w').close()
+            with open(target_file) as f:
+                self.assertEqual(f.read(), TF_CONTENT)
+            return {'items': []}
+
+        report = self._run(fake)
+        self.assertEqual(seen, [['main.tf'], ['main.tf']])
+        self.assertEqual(report.status, ScanReport.DONE)
+        self.assertTrue(self.config.is_scanned)
+
+    def test_tool_error_marks_scan_failed(self):
+        def fake(tool, target_dir, target_file):
+            if tool.name == 'trivy':
+                return {'items': [], 'error': 'tool not found: trivy'}
+            return {'items': []}
+
+        report = self._run(fake)
+        self.assertEqual(report.status, ScanReport.FAILED)
+        self.assertEqual(report.result['failed_tools'], ['trivy'])
+        self.assertIn('error', report.result['tools']['trivy'])
+        self.assertFalse(self.config.is_scanned)
+
+    def test_critical_counts_as_high(self):
+        def fake(tool, target_dir, target_file):
+            return {'items': [{'rule_id': 'r', 'severity': 'CRITICAL',
+                               'description': '', 'location': ''}]}
+
+        report = self._run(fake)
+        self.assertEqual(report.result['summary']['high'], 2)
+
+
+class ScanParserTests(BaseAutotfTest):
+    def _json_tool(self, **kw):
+        return TerraformTool(name='t', version='1', items_path='issues',
+                             severity_field='rule.severity', **kw)
+
+    def test_json_invalid_output_is_error(self):
+        r = ScanService._parse_json('not json', self._json_tool())
+        self.assertEqual(r['items'], [])
+        self.assertIn('error', r)
+
+    def test_json_tool_errors_field_is_error(self):
+        out = json.dumps({'issues': [], 'errors': [{'message': 'Command line arguments support was dropped'}]})
+        r = ScanService._parse_json(out, self._json_tool())
+        self.assertIn('dropped', r['error'])
+
+    def test_json_missing_items_path_is_error(self):
+        r = ScanService._parse_json(json.dumps({'other': []}), self._json_tool())
+        self.assertIn('error', r)
+
+    def test_json_empty_issues_is_clean(self):
+        r = ScanService._parse_json(json.dumps({'issues': [], 'errors': []}), self._json_tool())
+        self.assertEqual(r, {'items': []})
+
+    def test_sarif_invalid_output_is_error(self):
+        self.assertIn('error', ScanService._parse_sarif('banner text only'))
+        self.assertIn('error', ScanService._parse_sarif(json.dumps({'version': '2.1.0'})))
+
+    def test_run_tool_missing_binary_is_error(self):
+        tool = TerraformTool(name='t', version='1', cmd='definitely-not-a-real-tool-xyz {target_dir}')
+        with tempfile.TemporaryDirectory() as d:
+            r = ScanService._run_tool(tool, d, os.path.join(d, 'main.tf'))
+        self.assertIn('tool not found', r['error'])
+
+
+@unittest.skipUnless(shutil.which('tflint'), 'tflint not installed')
+class TflintRealTests(BaseAutotfTest):
+    """跑真实 tflint，确认 autotf_init 登记的命令能用、结果能被解析。"""
+
+    def test_seeded_tflint_cmd_finds_issues(self):
+        from .management.commands.autotf_init import _build_tools
+        spec = next(t for t in _build_tools() if t['name'] == 'tflint')
+        spec.pop('version_fn')
+        tool = TerraformTool(**spec, version='x')
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'main.tf')
+            with open(path, 'w') as f:
+                f.write('variable "unused" {}\n')
+            r = ScanService._run_tool(tool, d, path)
+        self.assertNotIn('error', r)
+        rules = {i['rule_id'] for i in r['items']}
+        self.assertIn('terraform_unused_declarations', rules)

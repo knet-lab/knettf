@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -11,6 +12,12 @@ from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
 from .models import ScanReport, TerraformConfig, TerraformTool
+
+logger = logging.getLogger(__name__)
+
+# 扫描工具超时（秒）。init 可能要下载 provider，给得宽一些
+SCAN_INIT_TIMEOUT = 180
+SCAN_TOOL_TIMEOUT = 300
 
 
 class TerraformConfigService:
@@ -147,6 +154,10 @@ class ApplyService:
         if report.status != ScanReport.DONE:
             raise ValidationError('Scan is not complete.')
 
+        # 扫描后内容又改过：报告对应的是旧内容，必须重新扫描
+        if not config.is_scanned:
+            raise ValidationError('Config changed since last scan. Run a scan again.')
+
         if report.result.get('summary', {}).get('high', 0) > 0:
             raise ValidationError('Cannot apply: HIGH severity issues found in scan report.')
 
@@ -227,79 +238,110 @@ class ScanService:
         config.save(update_fields=['is_scanned'])
 
         try:
+            config.file.open('rb')
+            content = config.file.read()
+            config.file.close()
+
             result = {'summary': {'high': 0, 'medium': 0, 'low': 0}, 'tools': {}}
+            failed_tools = []
 
-            with tempfile.TemporaryDirectory() as tmpdir:
-                tf_path = os.path.join(tmpdir, 'main.tf')
-                config.file.open('rb')
-                with open(tf_path, 'wb') as f:
-                    f.write(config.file.read())
-                config.file.close()
-
-                for tool in tools:
+            for tool in tools:
+                # 每个工具用独立目录：checkov 会在目录里留下 results.sarif，
+                # validate 的 init 会留下 .terraform/，共用目录会互相污染结果
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    tf_path = os.path.join(tmpdir, 'main.tf')
+                    with open(tf_path, 'wb') as f:
+                        f.write(content)
                     tool_result = ScanService._run_tool(tool, tmpdir, tf_path)
-                    result['tools'][tool.name] = tool_result
-                    for item in tool_result['items']:
-                        sev = item['severity'].lower()
-                        if sev in result['summary']:
-                            result['summary'][sev] += 1
+
+                result['tools'][tool.name] = tool_result
+                if tool_result.get('error'):
+                    failed_tools.append(tool.name)
+                for item in tool_result['items']:
+                    sev = item['severity'].lower()
+                    if sev == 'critical':
+                        sev = 'high'
+                    if sev in result['summary']:
+                        result['summary'][sev] += 1
 
             report.result = result
-            report.status = ScanReport.DONE
             report.scanned_at = timezone.now()
+            if failed_tools:
+                # 有工具没跑成功：结果不完整，不能当作"没问题"，状态记为失败以阻止 apply
+                result['failed_tools'] = failed_tools
+                report.status = ScanReport.FAILED
+                report.save(update_fields=['result', 'status', 'scanned_at'])
+                return
+
+            report.status = ScanReport.DONE
             report.save(update_fields=['result', 'status', 'scanned_at'])
 
             config.is_scanned = True
             config.save(update_fields=['is_scanned'])
 
         except Exception:
-            import traceback; traceback.print_exc()
+            logger.exception('autotf scan failed for config %s', config.pk)
             report.status = ScanReport.FAILED
             report.save(update_fields=['status'])
 
     @staticmethod
     def _run_tool(tool: TerraformTool, target_dir: str, target_file: str) -> dict:
-        """Execute tool using its stored cmd/init_cmd, then dispatch to the right parser."""
+        """Execute tool using its stored cmd/init_cmd, then dispatch to the right parser.
+
+        Returns {'items': [...]} on success, or {'items': [], 'error': '...'} when the tool
+        could not run or its output could not be understood.
+        """
         if not tool.cmd:
-            return {'items': []}
+            return {'items': [], 'error': 'tool has no command configured'}
 
-        cmd_str = tool.cmd.format(target_dir=target_dir, target_file=target_file)
-        cmd = cmd_str.split()
+        cmd = tool.cmd.format(target_dir=target_dir, target_file=target_file).split()
 
-        extra_path = settings.AUTOTF_TOOLS_BIN
         env = os.environ.copy()
-        env['PATH'] = extra_path + ':' + env.get('PATH', '')
+        env['PATH'] = settings.AUTOTF_TOOLS_BIN + ':' + env.get('PATH', '')
 
-        # Run optional init command first (e.g. terraform init)
+        # Run optional init command first (e.g. terraform init). Its failure is not
+        # fatal by itself: the main command (e.g. validate) reports the consequence.
         if tool.init_cmd:
-            init_str = tool.init_cmd.format(target_dir=target_dir, target_file=target_file)
-            init_proc = subprocess.Popen(
-                init_str.split(),
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, cwd=target_dir, env=env,
-            )
-            init_proc.communicate()
+            init_cmd = tool.init_cmd.format(target_dir=target_dir, target_file=target_file).split()
+            try:
+                subprocess.run(
+                    init_cmd, capture_output=True, text=True,
+                    cwd=target_dir, env=env, timeout=SCAN_INIT_TIMEOUT,
+                )
+            except FileNotFoundError:
+                return {'items': [], 'error': f'tool not found: {init_cmd[0]}'}
+            except subprocess.TimeoutExpired:
+                return {'items': [], 'error': f'init timed out after {SCAN_INIT_TIMEOUT}s'}
 
         try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, cwd=target_dir, env=env,
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True,
+                cwd=target_dir, env=env, timeout=SCAN_TOOL_TIMEOUT,
             )
         except FileNotFoundError:
             return {'items': [], 'error': f'tool not found: {cmd[0]}'}
+        except subprocess.TimeoutExpired:
+            return {'items': [], 'error': f'timed out after {SCAN_TOOL_TIMEOUT}s'}
 
-        stdout, _ = proc.communicate()
-
-        fmt = tool.output_format
-        if fmt == TerraformTool.OUTPUT_SARIF:
+        stdout = proc.stdout
+        if tool.output_format == TerraformTool.OUTPUT_SARIF:
             # checkov -o sarif 把结果写到 cwd 下的 results.sarif，stdout 只有 banner 和文字报告
             sarif_file = os.path.join(target_dir, 'results.sarif')
             if os.path.isfile(sarif_file):
                 with open(sarif_file, encoding='utf-8') as f:
                     stdout = f.read()
-            return ScanService._parse_sarif(stdout)
-        return ScanService._parse_json(stdout, tool)
+            result = ScanService._parse_sarif(stdout)
+        else:
+            result = ScanService._parse_json(stdout, tool)
+
+        if result.get('error'):
+            # 附上 stderr 末尾，方便在报告里看出工具为什么失败
+            stderr_tail = proc.stderr.strip()[-500:]
+            if stderr_tail:
+                result['error'] += f' (exit {proc.returncode}): {stderr_tail}'
+            else:
+                result['error'] += f' (exit {proc.returncode})'
+        return result
 
     # ── Parsers ───────────────────────────────────────────────────
 
@@ -325,11 +367,17 @@ class ScanService:
         try:
             data = json.loads(stdout)
         except json.JSONDecodeError:
-            return {'items': []}
+            return {'items': [], 'error': 'output is not valid JSON'}
+
+        # tflint 等工具把运行错误放在顶层 errors 里（此时 issues 为空），不能当作"没问题"
+        if isinstance(data, dict) and isinstance(data.get('errors'), list) and data['errors']:
+            msgs = '; '.join(str(e.get('message', e)) if isinstance(e, dict) else str(e)
+                             for e in data['errors'])
+            return {'items': [], 'error': f'tool reported errors: {msgs[:500]}'}
 
         raw_items = ScanService._get_nested(data, tool.items_path) if tool.items_path else []
         if not isinstance(raw_items, list):
-            return {'items': []}
+            return {'items': [], 'error': f'items_path "{tool.items_path}" not found in output'}
 
         sev_map: dict = tool.severity_map or {}
         items = []
@@ -356,11 +404,13 @@ class ScanService:
         try:
             data = json.loads(stdout)
         except json.JSONDecodeError:
-            return {'items': []}
+            return {'items': [], 'error': 'output is not valid SARIF JSON'}
+        if not isinstance(data, dict) or not isinstance(data.get('runs'), list):
+            return {'items': [], 'error': 'SARIF output has no runs'}
 
         SEV_MAP = {'error': 'HIGH', 'warning': 'MEDIUM', 'note': 'LOW', 'none': 'LOW'}
         items = []
-        for run in data.get('runs', []):
+        for run in data['runs']:
             rules = {r['id']: r for r in run.get('tool', {}).get('driver', {}).get('rules', [])}
             for result in run.get('results', []):
                 rule_id = result.get('ruleId', '')

@@ -47,7 +47,8 @@ def _build_tools() -> list:
         {
             'name': 'tflint',
             'version_fn': lambda: _get_tool_version(['tflint', '--version']),
-            'cmd': 'tflint --format json {target_dir}',
+            # tflint v0.47 起不再接受位置参数目录，必须用 --chdir
+            'cmd': 'tflint --format json --chdir {target_dir}',
             'init_cmd': '',
             'output_format': TerraformTool.OUTPUT_JSON,
             'items_path': 'issues',
