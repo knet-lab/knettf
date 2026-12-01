@@ -14,7 +14,7 @@ from rest_framework.test import APITestCase
 
 from kcore.models import User
 from .models import ScanReport, TerraformConfig, TerraformTool
-from .services import ScanService, TerraformConfigService
+from .services import ScanService, TerraformConfigService, TerraformStateService
 
 
 TF_CONTENT = 'resource "aws_instance" "example" {\n  ami = "ami-0c55b159cbfafe1f0"\n}'
@@ -44,7 +44,8 @@ class BaseAutotfTest(APITestCase):
 
     def setUp(self):
         self.tmp_dir = tempfile.mkdtemp()
-        self._media_override = override_settings(MEDIA_ROOT=self.tmp_dir)
+        self._media_override = override_settings(
+            MEDIA_ROOT=self.tmp_dir, AUTOTF_STATE_DIR=os.path.join(self.tmp_dir, 'state'))
         self._media_override.enable()
 
         self.user = User.objects.create_user(
@@ -814,3 +815,173 @@ class SarifSeverityMapTests(BaseAutotfTest):
                 f.write(self.SARIF)
             r = ScanService._run_tool(tool, d, os.path.join(d, 'main.tf'))
         self.assertEqual({i['severity'] for i in r['items']}, {'LOW'})
+
+
+
+# ── Persistent state / destroy ────────────────────────────────────────────────
+
+def _write_state(config, managed=1, data=0):
+    """在配置的工作目录写一个假的 terraform.tfstate。"""
+    workdir = TerraformStateService.workdir(config)
+    workdir.mkdir(parents=True, exist_ok=True)
+    resources = (
+        [{'mode': 'managed', 'type': 't', 'name': f'm{i}', 'instances': [{}]} for i in range(managed)]
+        + [{'mode': 'data', 'type': 't', 'name': f'd{i}', 'instances': [{}]} for i in range(data)]
+    )
+    (workdir / 'terraform.tfstate').write_text(json.dumps({'version': 4, 'resources': resources}))
+
+
+def _ok_proc(*args, **kwargs):
+    return type('P', (), {'returncode': 0, 'stdout': 'ok', 'stderr': ''})()
+
+
+class StateTests(BaseAutotfTest):
+    def setUp(self):
+        super().setUp()
+        self.config = self.create_config()
+        ScanReport.objects.create(
+            config=self.config, status=ScanReport.DONE,
+            result={'summary': {'high': 0, 'medium': 0, 'low': 0}, 'tools': {}},
+            scanned_at=timezone.now()).tools.set([self.tool])
+        self.config.is_scanned = True
+        self.config.save(update_fields=['is_scanned'])
+        self.apply_url = reverse('tf-config-apply', kwargs={'config_pk': self.config.pk})
+        self.destroy_url = reverse('tf-config-destroy', kwargs={'config_pk': self.config.pk})
+        self.detail_url = reverse('tf-config-detail', kwargs={'config_pk': self.config.pk})
+
+    def test_managed_resource_count_ignores_data_sources(self):
+        self.assertEqual(TerraformStateService.managed_resource_count(self.config), 0)
+        _write_state(self.config, managed=2, data=3)
+        self.assertEqual(TerraformStateService.managed_resource_count(self.config), 2)
+
+    @patch('autotf.services.subprocess.run', side_effect=_ok_proc)
+    def test_apply_reuses_same_workdir(self, mock_run):
+        self.client.post(self.apply_url)
+        self.client.post(self.apply_url)
+        cwds = {str(c.kwargs['cwd']) for c in mock_run.call_args_list}
+        self.assertEqual(cwds, {str(TerraformStateService.workdir(self.config))})
+        main_tf = TerraformStateService.workdir(self.config) / 'main.tf'
+        self.assertEqual(main_tf.read_text(), TF_CONTENT)
+
+    def test_detail_reports_managed_resources(self):
+        _write_state(self.config, managed=3)
+        resp = self.client.get(self.detail_url)
+        self.assertEqual(resp.data['data']['managed_resources'], 3)
+
+    def test_delete_blocked_while_resources_managed(self):
+        _write_state(self.config, managed=1)
+        resp = self.client.delete(self.detail_url)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(TerraformConfig.objects.filter(pk=self.config.pk).exists())
+
+    def test_delete_removes_workdir_when_empty(self):
+        _write_state(self.config, managed=0)
+        workdir = TerraformStateService.workdir(self.config)
+        resp = self.client.delete(self.detail_url)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(workdir.exists())
+
+    def test_destroy_nothing_returns_400(self):
+        resp = self.client.post(self.destroy_url)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @patch('autotf.services.subprocess.run', side_effect=_ok_proc)
+    def test_destroy_runs_terraform_destroy(self, mock_run):
+        _write_state(self.config, managed=1)
+        resp = self.client.post(self.destroy_url)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(mock_run.call_args_list[-1].args[0][1], 'destroy')
+        self.config.refresh_from_db()
+        self.assertEqual(self.config.last_apply_action, TerraformConfig.ACTION_DESTROY)
+        self.assertEqual(self.config.last_apply_status, TerraformConfig.APPLY_SUCCESS)
+
+    def test_destroy_forbidden_for_other_user(self):
+        _write_state(self.config, managed=1)
+        self.client.force_authenticate(user=self.other)
+        resp = self.client.post(self.destroy_url)
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_clear_command_refuses_when_resources_managed(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        _write_state(self.config, managed=1)
+        with self.assertRaises(CommandError):
+            call_command('autotf_clear', stdout=open(os.devnull, 'w'), stderr=open(os.devnull, 'w'))
+        self.assertTrue(TerraformConfig.objects.filter(pk=self.config.pk).exists())
+
+
+@unittest.skipUnless(shutil.which('terraform'), 'terraform not installed')
+class RealTerraformStateTests(BaseAutotfTest):
+    """用真实 terraform 跑 apply → 再 apply → destroy（terraform_data 是内置资源，不需下载 provider）。"""
+
+    REAL_TF = 'resource "terraform_data" "x" {\n  input = "v1"\n}\n'
+
+    def setUp(self):
+        super().setUp()
+        self.config = TerraformConfigService.create_from_text(
+            owner=self.user, name='real', content=self.REAL_TF)
+        ScanReport.objects.create(
+            config=self.config, status=ScanReport.DONE,
+            result={'summary': {'high': 0, 'medium': 0, 'low': 0}, 'tools': {}},
+            scanned_at=timezone.now()).tools.set([self.tool])
+        self.config.is_scanned = True
+        self.config.save(update_fields=['is_scanned'])
+        self.apply_url = reverse('tf-config-apply', kwargs={'config_pk': self.config.pk})
+        self.destroy_url = reverse('tf-config-destroy', kwargs={'config_pk': self.config.pk})
+
+    def test_apply_twice_then_destroy(self):
+        with override_settings(TF_BIN=shutil.which('terraform')):
+            for _ in range(2):  # 第二次 apply 必须基于已有 state 成功
+                resp = self.client.post(self.apply_url)
+                self.config.refresh_from_db()
+                self.assertEqual(self.config.last_apply_status, 'success', self.config.last_apply_output)
+                self.assertEqual(TerraformStateService.managed_resource_count(self.config), 1)
+            self.assertIn('No changes', self.config.last_apply_output)
+
+            resp = self.client.post(self.destroy_url)
+            self.assertEqual(resp.status_code, status.HTTP_200_OK)
+            self.config.refresh_from_db()
+            self.assertEqual(self.config.last_apply_status, 'success', self.config.last_apply_output)
+            self.assertEqual(TerraformStateService.managed_resource_count(self.config), 0)
+
+
+# ── terraform_validate is required ────────────────────────────────────────────
+
+class RequiredValidateTests(BaseAutotfTest):
+    def setUp(self):
+        super().setUp()
+        self.config = self.create_config()
+        self.validate = TerraformTool.objects.create(
+            name='terraform_validate', version='1', is_enabled=True)
+
+    @patch('autotf.services.ScanService._execute', side_effect=_mock_execute)
+    def test_manual_scan_always_includes_validate(self, mock_exec):
+        url = reverse('tf-config-scan-manual', kwargs={'config_pk': self.config.pk})
+        resp = self.client.post(url, {'tool_ids': [self.tool.id]}, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        names = {t.name for t in mock_exec.call_args.args[1]}
+        self.assertEqual(names, {'tfsec', 'terraform_validate'})
+
+    def _clean_report(self, tools):
+        ScanReport.objects.create(
+            config=self.config, status=ScanReport.DONE,
+            result={'summary': {'high': 0, 'medium': 0, 'low': 0}, 'tools': {}},
+            scanned_at=timezone.now()).tools.set(tools)
+        self.config.is_scanned = True
+        self.config.save(update_fields=['is_scanned'])
+
+    def test_apply_rejected_without_validate_in_report(self):
+        self._clean_report([self.tool])
+        resp = self.client.post(reverse('tf-config-apply', kwargs={'config_pk': self.config.pk}))
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @patch('autotf.services.subprocess.run', side_effect=_ok_proc)
+    def test_apply_allowed_with_validate_in_report(self, _):
+        self._clean_report([self.tool, self.validate])
+        resp = self.client.post(reverse('tf-config-apply', kwargs={'config_pk': self.config.pk}))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+    def test_tool_list_marks_validate_required(self):
+        resp = self.client.get(reverse('tf-tool-list'))
+        flags = {t['name']: t['is_required'] for t in resp.data['data']}
+        self.assertEqual(flags, {'tfsec': False, 'terraform_validate': True})

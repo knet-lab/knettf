@@ -103,6 +103,8 @@ file: .tf 文件
 | `POST` | `/api/autotf/tf-configs/<config_pk>/scan/`        | 全量扫描（使用所有已启用工具） |
 | `POST` | `/api/autotf/tf-configs/<config_pk>/scan/manual/` | 手动扫描（指定工具子集）       |
 
+手动扫描总会加上 `terraform_validate`（启用时），不论是否在 `tool_ids` 中；工具列表接口里它的 `is_required` 为 `true`，前端锁定勾选。
+
 #### POST `/scan/manual/` body
 
 ```json
@@ -142,13 +144,20 @@ file: .tf 文件
 
 ---
 
-### Apply（预留）
+### Apply / Destroy
 
-| Method | Endpoint                                    | 说明                                     |
-| ------ | ------------------------------------------- | ---------------------------------------- |
-| `POST` | `/api/autotf/tf-configs/<config_pk>/apply/` | **未实现** — 待与 K8s Cluster 联动后开发 |
+| Method | Endpoint                                      | 说明                                 |
+| ------ | --------------------------------------------- | ------------------------------------ |
+| `POST` | `/api/autotf/tf-configs/<config_pk>/apply/`   | `terraform init` + `apply`           |
+| `POST` | `/api/autotf/tf-configs/<config_pk>/destroy/` | `terraform init` + `destroy`         |
 
-`is_scanned=False` 时返回 `403`。
+apply 前置条件（不满足返回 `400`）：扫描报告状态为 `done`；`is_scanned=True`（扫描后未改内容）；报告包含 `terraform_validate`（该工具启用时）；HIGH 数为 0。destroy 只要求 state 中有资源。
+
+每份配置有一个持久工作目录 `AUTOTF_STATE_DIR/<config_id>/`（默认 `apps/backend/terraform-state/`，可用环境变量 `AUTOTF_STATE_DIR` 修改），保存 `terraform.tfstate` 和 provider 缓存，apply / destroy 都在其中执行。配置详情和列表返回 `managed_resources`（state 中的托管资源数）和 `last_apply_action`（`apply` / `destroy`）。
+
+- state 中还有资源时不能删除配置，须先 destroy；删除配置时一并删除其工作目录
+- `autotf_clear` 在有配置仍托管资源时拒绝执行，`--force` 可强制
+- 配置若自己声明了远程 backend，state 不在本地，`managed_resources` 为 0，上述保护不生效
 
 ---
 
@@ -270,18 +279,16 @@ npm run dev
 
 **待观察**：清单是否过宽或过窄，要在实际使用中根据被挡住和漏掉的情况调整。如果以后接入 Prisma Cloud 或换用自带严重级别的工具，可以去掉这份清单。
 
-### apply 后 terraform state 丢失
+### apply 后 terraform state 丢失（已修复）
 
-apply 在临时目录中执行，结束后 `terraform.tfstate` 随目录删除。因此同一配置无法重复 apply（资源 already exists），修改后的 apply 不会更新或删除旧资源，也无法 destroy。需要给每份配置一个固定的 state 目录或远程后端。
+原先 apply 在临时目录中执行，`terraform.tfstate` 随目录删除：同一配置无法重复 apply（资源 already exists），修改后的 apply 不会更新或删除旧资源，也无法 destroy。现改为每份配置一个持久工作目录，并新增 destroy，见 [Apply / Destroy](#apply--destroy)。限制：state 只在本机，多实例部署时需改用远程 backend。
 
-### 手动扫描可以不包含 terraform_validate
+### 手动扫描可以不包含 terraform_validate（已修复）
 
-只选 checkov / trivy 等安全扫描器时，语法错误的配置可能报 0 条并通过 apply 前的检查（apply 时 terraform 会报错失败，不会部署出错误内容）。
+原先只选 checkov / trivy 等安全扫描器时，语法错误的配置可能报 0 条并通过 apply 前的检查。现在手动扫描总会加上 `terraform_validate`，apply 也要求报告包含它。
 
 ---
 
 ## 待开发
 
-| 功能                | 说明                                                                 |
-| ------------------- | -------------------------------------------------------------------- |
-| Apply 实现          | 需与 K8s Cluster 配置联动，接口预留于 `POST /tf-configs/<pk>/apply/` |
+暂无。已知问题见 [已知问题](#已知问题)。

@@ -1,19 +1,26 @@
 from rest_framework import serializers
 from .models import TerraformConfig, TerraformTool, ScanReport
+from .services import REQUIRED_SCAN_TOOL, TerraformStateService
 
 
 # ── TerraformTool ──────────────────────────────────────────────────────────────
 
 class TerraformToolSerializer(serializers.ModelSerializer):
+    # 手动扫描时必选的工具（前端据此锁定勾选）
+    is_required = serializers.SerializerMethodField()
+
     class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  DRF 存根已声明 Meta，子类重定义属正常用法
         model = TerraformTool
         fields = [
-            'id', 'name', 'version', 'is_enabled',
+            'id', 'name', 'version', 'is_enabled', 'is_required',
             'cmd', 'init_cmd', 'output_format',
             'items_path', 'severity_field', 'severity_map',
             'rule_id_field', 'description_field',
             'location_file_field', 'location_line_field',
         ]
+
+    def get_is_required(self, obj) -> bool:
+        return obj.name == REQUIRED_SCAN_TOOL
 
 
 class TerraformToolWriteSerializer(serializers.ModelSerializer):
@@ -53,12 +60,14 @@ class ScanReportDetailSerializer(serializers.ModelSerializer):
 class TerraformConfigListSerializer(serializers.ModelSerializer):
     """Config list — lightweight, embeds report summary if exists."""
     report = serializers.SerializerMethodField()
+    managed_resources = serializers.SerializerMethodField()
 
     class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  DRF 存根已声明 Meta，子类重定义属正常用法
         model = TerraformConfig
         fields = [
             'id', 'name', 'is_scanned', 'created_at', 'updated_at', 'report',
-            'last_apply_at', 'last_apply_status', 'last_apply_output',
+            'last_apply_action', 'last_apply_at', 'last_apply_status', 'last_apply_output',
+            'managed_resources',
         ]
 
     def get_report(self, obj):
@@ -66,17 +75,22 @@ class TerraformConfigListSerializer(serializers.ModelSerializer):
             return ScanReportSummarySerializer(obj.scan_report).data
         except ScanReport.DoesNotExist:
             return None
+
+    def get_managed_resources(self, obj) -> int:
+        return TerraformStateService.managed_resource_count(obj)
 
 
 class TerraformConfigDetailSerializer(serializers.ModelSerializer):
     """Config detail — full info + report summary (no full findings)."""
     report = serializers.SerializerMethodField()
+    managed_resources = serializers.SerializerMethodField()
 
     class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]  DRF 存根已声明 Meta，子类重定义属正常用法
         model = TerraformConfig
         fields = [
             'id', 'name', 'file', 'is_scanned', 'created_at', 'updated_at', 'report',
-            'last_apply_at', 'last_apply_status', 'last_apply_output',
+            'last_apply_action', 'last_apply_at', 'last_apply_status', 'last_apply_output',
+            'managed_resources',
         ]
 
     def get_report(self, obj):
@@ -84,6 +98,9 @@ class TerraformConfigDetailSerializer(serializers.ModelSerializer):
             return ScanReportSummarySerializer(obj.scan_report).data
         except ScanReport.DoesNotExist:
             return None
+
+    def get_managed_resources(self, obj) -> int:
+        return TerraformStateService.managed_resource_count(obj)
 
 
 class TerraformConfigCreateSerializer(serializers.ModelSerializer):

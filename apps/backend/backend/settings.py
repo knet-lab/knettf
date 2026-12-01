@@ -212,6 +212,10 @@ CHANNEL_LAYERS = {
 }
 
 
+# autotf apply 的工作目录根：每份配置一个子目录 <id>/，保存 terraform state 和 provider 缓存。
+# 必须是持久目录（部署只 git pull，不清理被 .gitignore 忽略的目录）
+AUTOTF_STATE_DIR = env.str('AUTOTF_STATE_DIR', default=str(BASE_DIR / 'terraform-state'))
+
 # autotf 使用的 terraform 可执行文件；没配置时用 PATH 里找到的 terraform
 TF_BIN = env.str('TF_BIN', default=shutil.which('terraform') or 'terraform')
 # 只在跑测试时用快速的密码哈希：默认 PBKDF2 每次约 1 秒，测试里大量建用户/登录，

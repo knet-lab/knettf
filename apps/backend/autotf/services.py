@@ -1,12 +1,14 @@
 import json
 import logging
 import os
+import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Any
 
 from django.conf import settings
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.core.files.base import ContentFile
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
@@ -18,6 +20,11 @@ logger = logging.getLogger(__name__)
 # 扫描工具超时（秒）。init 可能要下载 provider，给得宽一些
 SCAN_INIT_TIMEOUT = 180
 SCAN_TOOL_TIMEOUT = 300
+APPLY_INIT_TIMEOUT = 180
+APPLY_TIMEOUT = 600
+
+# 手动扫描也必须包含的工具：安全扫描器对语法错误的配置可能报 0 条
+REQUIRED_SCAN_TOOL = 'terraform_validate'
 
 
 class TerraformConfigService:
@@ -81,7 +88,13 @@ class TerraformConfigService:
 
     @staticmethod
     def delete_config(config: TerraformConfig):
+        # state 里还有资源时删除配置，这些资源就再也没法通过 autotf 管理了
+        count = TerraformStateService.managed_resource_count(config)
+        if count:
+            raise ValidationError(
+                f'Config still manages {count} resource(s). Run destroy before deleting it.')
         config.file.delete(save=False)
+        TerraformStateService.remove(config)
         config.delete()
 
 
@@ -142,6 +155,39 @@ class ScanReportService:
         config.save(update_fields=['is_scanned'])
 
 
+class TerraformStateService:
+    """每份配置一个持久工作目录（AUTOTF_STATE_DIR/<config_id>/），保存 state。
+
+    原先 apply 在临时目录中执行，state 随目录删除：无法重复 apply、改配置后旧资源不会
+    更新或删除、也无法 destroy。
+    """
+
+    @staticmethod
+    def workdir(config: TerraformConfig) -> Path:
+        return Path(settings.AUTOTF_STATE_DIR) / str(config.pk)
+
+    @staticmethod
+    def managed_resource_count(config: TerraformConfig) -> int:
+        """本地 state 中仍在管理的资源实例数（data source 不计）。
+
+        配置若声明了远程 backend，本地没有 state 文件，这里返回 0。
+        """
+        state_file = TerraformStateService.workdir(config) / 'terraform.tfstate'
+        try:
+            data = json.loads(state_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return 0
+        return sum(
+            len(r.get('instances') or [])
+            for r in data.get('resources') or []
+            if r.get('mode') == 'managed'
+        )
+
+    @staticmethod
+    def remove(config: TerraformConfig):
+        shutil.rmtree(TerraformStateService.workdir(config), ignore_errors=True)
+
+
 class ApplyService:
     @staticmethod
     def apply(config: TerraformConfig):
@@ -158,54 +204,64 @@ class ApplyService:
         if not config.is_scanned:
             raise ValidationError('Config changed since last scan. Run a scan again.')
 
+        # 安全扫描器对语法错误的配置可能报 0 条，必须包含语法检查
+        if (TerraformTool.objects.filter(name=REQUIRED_SCAN_TOOL, is_enabled=True).exists()
+                and not report.tools.filter(name=REQUIRED_SCAN_TOOL).exists()):
+            raise ValidationError(f'Scan did not include {REQUIRED_SCAN_TOOL}. Run a scan again.')
+
         if report.result.get('summary', {}).get('high', 0) > 0:
             raise ValidationError('Cannot apply: HIGH severity issues found in scan report.')
 
-        # ── Run terraform init + apply in a temp dir ─────────────────────
+        return ApplyService._run(config, TerraformConfig.ACTION_APPLY)
+
+    @staticmethod
+    def destroy(config: TerraformConfig):
+        # destroy 只删除 state 中已有的资源，不需要扫描前置条件
+        if TerraformStateService.managed_resource_count(config) == 0:
+            raise ValidationError('Nothing to destroy: no managed resources in state.')
+        return ApplyService._run(config, TerraformConfig.ACTION_DESTROY)
+
+    @staticmethod
+    def _run(config: TerraformConfig, action: str):
+        """在配置的持久工作目录中执行 terraform init + apply/destroy。"""
         tf_bin = settings.TF_BIN
-        apply_status = TerraformConfig.APPLY_FAILED
+        status = TerraformConfig.APPLY_FAILED
         output = ''
 
         try:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                tf_path = os.path.join(tmpdir, 'main.tf')
-                config.file.open('rb')
-                with open(tf_path, 'wb') as f:
-                    f.write(config.file.read())
-                config.file.close()
+            workdir = TerraformStateService.workdir(config)
+            workdir.mkdir(parents=True, exist_ok=True, mode=0o700)  # state 可能含敏感信息
 
-                # terraform init
-                init_proc = subprocess.run(
-                    [tf_bin, 'init', '-input=false'],
-                    capture_output=True, text=True, cwd=tmpdir, timeout=120,
+            config.file.open('rb')
+            (workdir / 'main.tf').write_bytes(config.file.read())
+            config.file.close()
+
+            init_proc = subprocess.run(
+                [tf_bin, 'init', '-input=false'],
+                capture_output=True, text=True, cwd=workdir, timeout=APPLY_INIT_TIMEOUT,
+            )
+            output += init_proc.stdout + init_proc.stderr
+
+            if init_proc.returncode == 0:
+                proc = subprocess.run(
+                    [tf_bin, action, '-auto-approve', '-input=false'],
+                    capture_output=True, text=True, cwd=workdir, timeout=APPLY_TIMEOUT,
                 )
-                output += init_proc.stdout + init_proc.stderr
-
-                if init_proc.returncode != 0:
-                    apply_status = TerraformConfig.APPLY_FAILED
-                else:
-                    # terraform apply
-                    apply_proc = subprocess.run(
-                        [tf_bin, 'apply', '-auto-approve', '-input=false'],
-                        capture_output=True, text=True, cwd=tmpdir, timeout=300,
-                    )
-                    output += apply_proc.stdout + apply_proc.stderr
-                    apply_status = (
-                        TerraformConfig.APPLY_SUCCESS
-                        if apply_proc.returncode == 0
-                        else TerraformConfig.APPLY_FAILED
-                    )
+                output += proc.stdout + proc.stderr
+                if proc.returncode == 0:
+                    status = TerraformConfig.APPLY_SUCCESS
         except subprocess.TimeoutExpired:
-            output += '\n[Timeout: terraform apply exceeded time limit]'
-            apply_status = TerraformConfig.APPLY_FAILED
+            output += f'\n[Timeout: terraform {action} exceeded time limit]'
         except Exception as e:
+            logger.exception('autotf %s failed for config %s', action, config.pk)
             output += f'\n[Internal error: {e}]'
-            apply_status = TerraformConfig.APPLY_FAILED
 
-        config.last_apply_status = apply_status
+        config.last_apply_action = action
+        config.last_apply_status = status
         config.last_apply_output = output
         config.last_apply_at = timezone.now()
-        config.save(update_fields=['last_apply_status', 'last_apply_output', 'last_apply_at'])
+        config.save(update_fields=[
+            'last_apply_action', 'last_apply_status', 'last_apply_output', 'last_apply_at'])
 
         return config
 
@@ -220,8 +276,9 @@ class ScanService:
 
     @staticmethod
     def run_manual_scan(config: TerraformConfig, tool_ids: list):
+        # 用户选的工具之外，始终加上 terraform_validate（启用时）
         tools = list(TerraformTool.objects.filter(
-            id__in=tool_ids, is_enabled=True))
+            Q(id__in=tool_ids) | Q(name=REQUIRED_SCAN_TOOL), is_enabled=True))
         ScanService._execute(config, tools)
 
     @staticmethod
