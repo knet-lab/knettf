@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>检测模型性能对比</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@500;700&display=swap">
+<style>
+/* VOICE work: an internal technical report, conclusion first
+   IDEA a graphics-desk comparison sheet: one dot strip per test, three models on a shared 0–1 scale
+   PICTURE dot plot of macro end-to-end score, 8 tests × 3 models, rank changes visible at a glance
+   COLOUR ice ground, ink, model hues blue / orange / aqua from the validated categorical set
+   TYPE Space Grotesk 700 for titles and figures + Inter / system CJK for text
+   LAYOUT title and finding across the top, dot plot full width beneath; tables in sections below; stacked on phones */
+:root{color-scheme:light dark;--bg:light-dark(#eef7fa,#08222d);--card:light-dark(#ffffff,#0e2c39);--ink:light-dark(#06222e,#e6f1f5);--mute:light-dark(#4b6470,#9db4bf);--rule:light-dark(#c9dde5,#21475a);--grid:light-dark(#dbe9ef,#1a3c4c);--m1:light-dark(#257de0,#338ced);--m2:light-dark(#f47230,#e76624);--m3:light-dark(#00b894,#00a888);--hot:light-dark(#d81b60,#ff5a92)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,"PingFang SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Space Grotesk",Inter,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;letter-spacing:-.02em}
+h1{font-size:clamp(30px,4.2vw,46px);line-height:1.08;margin:0 0 14px;text-wrap:balance;max-width:24em}
+h2{font-size:24px;line-height:1.2;margin:0 0 10px;text-wrap:balance}
+p{margin:0 0 12px;max-width:44em}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+.lede{font-size:17px;max-width:46em}
+.note{color:var(--mute);font-size:14px}
+.nav{display:flex;flex-wrap:wrap;gap:6px 18px;margin:18px 0 0;font-size:14px}
+.nav a{color:var(--ink);text-decoration-color:var(--rule);text-underline-offset:3px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(13em,1fr));gap:14px;margin:22px 0 0}
+.fg{background:var(--card);border:1px solid var(--rule);border-radius:8px;padding:14px 16px}
+.fg .big{font-size:30px;line-height:1.1;font-weight:700;white-space:nowrap}
+.fg div:last-child{font-size:14px;color:var(--mute)}
+.chart{background:var(--card);border:1px solid var(--rule);border-radius:8px;padding:18px clamp(12px,2vw,24px) 10px;margin-top:22px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:14px;margin-bottom:10px}
+.sw{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.row{display:grid;grid-template-columns:14em minmax(0,1fr);gap:14px;align-items:center;padding:7px 0;border-top:1px solid var(--grid)}
+.row .lab{font-size:14px;line-height:1.3}
+.row .lab small{display:block;color:var(--mute);font-size:13px}
+.track{position:relative;height:30px}
+.track .base{position:absolute;left:0;right:0;top:50%;height:1px;background:var(--grid)}
+.track .span{position:absolute;top:50%;height:3px;margin-top:-1px;background:var(--rule);border-radius:2px}
+.dot{position:absolute;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;box-shadow:0 0 0 2px var(--card);cursor:default}
+.dot:hover,.dot:focus{outline:2px solid var(--ink);outline-offset:2px}
+.axis{display:grid;grid-template-columns:14em minmax(0,1fr);gap:14px;font-size:13px;color:var(--mute)}
+.ticks{position:relative;height:22px}
+.ticks span{position:absolute;transform:translateX(-50%);top:4px}
+.grp{font-size:13px;font-weight:600;color:var(--mute);padding:12px 0 2px}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;padding:6px 9px;border-radius:6px;opacity:0;transition:opacity .12s;white-space:nowrap;z-index:5}
+section+section{border-top:1px solid var(--rule)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:8px 0 6px;background:var(--card)}
+th,td{padding:7px 10px;border-bottom:1px solid var(--grid);text-align:right;white-space:nowrap}
+th{font-weight:600;color:var(--mute);border-bottom:1px solid var(--rule)}
+th:first-child,td:first-child{text-align:left;white-space:normal}
+td.best{font-weight:700}
+td.best::after{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--hot);margin-left:6px;vertical-align:2px}
+tbody tr:last-child td{border-bottom:0}
+ol,ul{padding-left:1.3em;margin:0 0 12px;max-width:46em}
+li{margin-bottom:6px}
+code{font-size:13.5px;overflow-wrap:anywhere;background:var(--card);border:1px solid var(--grid);border-radius:4px;padding:0 4px}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.row,.axis{grid-template-columns:minmax(0,1fr);gap:2px}.axis>div:first-child{display:none}table{font-size:13px}th,td{padding:6px 5px}}
+@media(prefers-reduced-motion:reduce){#tip{transition:none}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<h1>三个检测模型里没有通用的赢家：换一组数据，排名就变</h1>
+<p class="lede">本平台数据上 ads3 最均衡；transformer 检出上限高但不稳、最慢；lof 只在模拟数据上好。阈值统一取 1% 误报。</p>
+<div class="chart" aria-label="8 项测试中三个模型的宏平均端到端得分">
+<div class="legend"><span><i class="sw" style="background:var(--m1)"></i>ads3model（OCSVM）</span><span><i class="sw" style="background:var(--m2)"></i>lof</span><span><i class="sw" style="background:var(--m3)"></i>flow_transformer</span><span class="note">宏平均端到端（检出且分对类）</span></div>
+<div id="dots"></div>
+<div class="axis"><div></div><div class="ticks" id="ticks"></div></div>
+</div>
+<nav class="nav"><a href="#platform">本平台数据</a><a href="#v3">v3 模拟数据</a><a href="#toniot">TON_IoT</a><a href="#caveats">注意</a></nav>
+</div></header>
+
+<section class="band" id="platform"><div class="wrap">
+<h2>本平台数据</h2>
+<p class="note">正常 7168 条 + 攻击 40032 条（6 类），单条流。</p>
+<div class="two">
+<div><div class="scroll"><table><thead><tr><th>指标</th><th>ads3</th><th>lof</th><th>transformer</th></tr></thead><tbody id="tP"></tbody></table></div>
+</div>
+<div><div class="scroll"><table><thead><tr><th>按类检出率</th><th>ads3</th><th>lof</th><th>transformer</th></tr></thead><tbody id="tC"></tbody></table></div>
+</div>
+</div>
+<p>transformer 的总检出靠 synflood、scan 撑起，其余 4 类分类全错。lof AUC 高，但 1% 误报下检出最低。ads2model 误报 100%，未纳入。</p>
+</div></section>
+
+<section class="band" id="v3"><div class="wrap">
+<h2>v3 模拟数据</h2>
+<p class="note">宏平均端到端（误报率）。模拟数据，仅作参考。</p>
+<div class="scroll"><table><thead><tr><th>配置</th><th>ocsvm</th><th>lof</th><th>transformer</th></tr></thead><tbody id="tV"></tbody></table></div>
+<p>单条流上 lof 最好；开窗口后三者差距多在 0.07 以内，输入配置比模型影响大。</p>
+</div></section>
+
+<section class="band" id="toniot"><div class="wrap">
+<h2>TON_IoT 公开数据</h2>
+<p class="note">宏平均端到端（误报率）。A 组 23 个特征，B 组再加字节数和服务类型。</p>
+<div class="scroll"><table><thead><tr><th>特征 · 切分</th><th>ocsvm</th><th>lof</th><th>transformer</th></tr></thead><tbody id="tT"></tbody></table></div>
+<p>transformer 多数领先，但 B 组按记录切时掉到 0.13；lof 几乎检不出。</p>
+</div></section>
+
+<section class="band" id="caveats"><div class="wrap">
+<h2>注意</h2>
+<ul>
+<li>本平台对比中 transformer 的训练数据和另两个不同。</li>
+<li>误报未真正对齐：lof 实际 0.54%，transformer 1.35%。</li>
+<li>只比了一个工作点，没有 ROC 曲线。下一步：同一份数据重训，比 0.5% / 1% / 2% 误报下的检出。</li>
+<li>结果在 <code>experiments/</code>（不进 git）：compare/、synthetic_windows/、toniot/ 下的 results/。</li>
+</ul>
+</div></section>
+<div id="tip" role="tooltip"></div>
+
+<script>
+{
+const M=["ads3model（OCSVM）","lof","flow_transformer"];
+const C=["var(--m1)","var(--m2)","var(--m3)"];
+const rows=[
+ {g:"本平台数据（单条流）",l:"零样本分类",s:"6 类，1% 误报阈值",v:[.350,.155,.328]},
+ {g:"v3 模拟数据",l:"单条流",s:"按主机切分",v:[.254,.679,.463]},
+ {l:"10 秒时间窗口",s:"",v:[.656,.682,.728]},
+ {l:"连接数窗口 N=20",s:"",v:[.783,.840,.823]},
+ {g:"TON_IoT 公开数据（单条流）",l:"A 组特征 · 按主机切",s:"23 个特征",v:[.186,.020,.325]},
+ {l:"A 组特征 · 按记录切",s:"",v:[.184,.079,.288]},
+ {l:"B 组特征 · 按主机切",s:"39 个特征",v:[.262,.000,.402]},
+ {l:"B 组特征 · 按记录切",s:"",v:[.192,.110,.125]}
+];
+const f2=x=>x.toFixed(2);
+document.getElementById("dots").innerHTML=rows.map(r=>{
+ const lo=Math.min(...r.v),hi=Math.max(...r.v);
+ return (r.g?`<div class="grp">${r.g}</div>`:"")+`<div class="row"><div class="lab">${r.l}${r.s?`<small>${r.s}</small>`:""}</div><div class="track"><i class="base"></i><i class="span" style="left:${lo*100}%;width:${(hi-lo)*100}%"></i>${r.v.map((x,i)=>`<span class="dot" tabindex="0" style="left:${x*100}%;background:${C[i]}" data-t="${M[i]}：${f2(x)}" aria-label="${r.l} ${M[i]} ${f2(x)}"></span>`).join("")}</div></div>`;
+}).join("");
+document.getElementById("ticks").innerHTML=[0,.2,.4,.6,.8,1].map(t=>`<span style="left:${t*100}%">${t.toFixed(1)}</span>`).join("");
+
+const tip=document.getElementById("tip");
+const show=e=>{const d=e.target.closest(".dot");if(!d){tip.style.opacity=0;return}const b=d.getBoundingClientRect();tip.textContent=d.dataset.t;tip.style.opacity=1;const w=tip.offsetWidth;tip.style.left=Math.max(8,Math.min(innerWidth-w-8,b.left+b.width/2-w/2))+"px";tip.style.top=(b.top-36)+"px"};
+const dots=document.getElementById("dots");
+dots.addEventListener("pointerover",show);dots.addEventListener("focusin",show);
+dots.addEventListener("pointerleave",()=>tip.style.opacity=0);dots.addEventListener("focusout",()=>tip.style.opacity=0);
+
+const tr=(cells,hi)=>{const nums=cells.slice(1).map(c=>parseFloat(c));const best=hi===undefined?-1:(hi?nums.indexOf(Math.max(...nums)):nums.indexOf(Math.min(...nums)));return `<tr>${cells.map((c,i)=>`<td${i&&i-1===best?' class="best"':""}>${c}</td>`).join("")}</tr>`};
+document.getElementById("tP").innerHTML=[
+ [["实际误报","1.00%","0.54%","1.35%"]],
+ [["总检出","58.7%","39.5%","66.3%"],1],
+ [["AUC","0.869","0.946","0.957"],1],
+ [["零样本端到端（宏平均）","0.350","0.155","0.328"],1],
+ [["检出后分类正确率","0.540","0.363","0.333"],1],
+ [["推理速度（条/秒）","11.8k","31.3k","2.1k"],1]
+].map(([c,h])=>tr(c,h===1?true:undefined)).join("");
+document.getElementById("tC").innerHTML=[
+ ["synflood","0.65","0.52","1.00"],["scan","1.00","0.00","1.00"],["httpflood","0.38","0.22","0.15"],
+ ["webscan","0.50","0.37","0.13"],["slowloris","0.07","0.00","0.34"],["slowread","0.37","0.09","0.28"]
+].map(c=>tr(c,true)).join("");
+const V=[["单条流",.254,1.72,.679,1.24,.463,1.67],["时间窗口 2s",.555,1.37,.719,.89,.727,2.79],["时间窗口 10s",.656,1.13,.682,1.12,.728,1.76],["时间窗口 60s",.683,1.56,.657,2.36,.676,1.79],["连接数窗口 N=10",.775,1.85,.823,1.25,.811,2.01],["连接数窗口 N=20",.783,2.12,.840,1.25,.823,1.90],["连接数窗口 N=50",.761,1.76,.824,.54,.789,1.49],["合并 10s + 最近 20 条",.711,3.37,.727,2.71,.755,3.34]];
+const T=[["A · 按主机切",.186,18.2,.020,.8,.325,4.7],["A · 按记录切",.184,1.0,.079,1.0,.288,1.0],["B · 按主机切",.262,7.3,.000,.2,.402,9.3],["B · 按记录切",.192,1.1,.110,1.2,.125,1.0]];
+const tri=r=>{const v=[r[1],r[3],r[5]],b=v.indexOf(Math.max(...v));return `<tr><td>${r[0]}</td>${[0,1,2].map(i=>`<td${i===b?' class="best"':""}>${f2(v[i])} <span class="note">(${r[2+2*i].toFixed(1)}%)</span></td>`).join("")}</tr>`};
+document.getElementById("tV").innerHTML=V.map(tri).join("");
+document.getElementById("tT").innerHTML=T.map(tri).join("");
+}
+</script>
+</body>
+</html>

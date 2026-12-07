@@ -2,11 +2,11 @@
 
 **NetSentinel** 网络入侵检测平台，以及配套的 Kubernetes 流量实验环境（lab）。线上地址：https://knettf.com
 
-实验集群用 Cilium/Hubble（eBPF）观测所有网络流量，经 flow-shipper（每节点，过滤 + 去重）写入 Kafka；NetSentinel 后端消费 Kafka，按五元组聚合成流特征，交给检测模型（默认 `AdsMLModel`，OCSVM）判断是否为攻击，结果存库并在前端展示。lab 负责搭集群、发正常 / 攻击流量、采集数据集、评估检测效果。
+实验集群用 Cilium/Hubble（eBPF）观测网络流量，经各节点的 flow-shipper 过滤、去重后写入 Kafka。NetSentinel 后端把事件聚合成双向流。线上已启用采集模式，将特征写入 `vigil_collectrecord`。检测模式默认使用 `LofBaselineModel`（`lof_baseline_v1`），结果写入检测记录并在前端展示。
 
 本仓库由原 `NetSentinel`（平台）和 `knetsentinel`（实验环境）两个仓库合并而来，保留了两边的提交历史。
 
-**新人入口**：先读 [docs/LAYOUT.md](docs/LAYOUT.md)（目录结构，哪些东西不在仓库里），再读 [docs/ONBOARDING.md](docs/ONBOARDING.md)（数据流程和日常操作）。数据脚本统一用 `python3 scripts/manage.py --help` 查看。
+**新人入口**：先读 [docs/soar009/LAYOUT.md](docs/soar009/LAYOUT.md)（目录结构，哪些东西不在仓库里），再读 [docs/soar009/ONBOARDING.md](docs/soar009/ONBOARDING.md)（数据流程和日常操作）。数据脚本统一用 `.venv/bin/python scripts/manage.py --help` 查看。
 
 ```mermaid
 flowchart LR
@@ -25,7 +25,7 @@ flowchart LR
 
 ---
 
-> **交接与迁移**：见 [docs/HANDOVER.md](docs/HANDOVER.md)（现状、和当前环境绑定的值、迁移步骤、离开前检查清单）。数据规范（过滤、切流、35 个特征、标签）见 [docs/data-spec-v1.md](docs/data-spec-v1.md)。模型方接入见 [model-kit/](model-kit/README.md)。
+> **交接与迁移**：见 [docs/soar009/HANDOVER.md](docs/soar009/HANDOVER.md)（现状、和当前环境绑定的值、迁移步骤、离开前检查清单）。数据规范（过滤、切流、35 个特征、标签）见 [docs/soar009/data-spec-v1.md](docs/soar009/data-spec-v1.md)。离线实验结论：特征与窗口见 [docs/soar009/feature-experiments-2026-11.md](docs/soar009/feature-experiments-2026-11.md)，模型性能对比见 [docs/soar009/model-comparison-2026-11.html](docs/soar009/model-comparison-2026-11.html)。模型方接入见 [model-kit/](model-kit/README.md)。
 
 ---
 
@@ -35,10 +35,13 @@ flowchart LR
 |------|------|
 | `apps/backend/` | Django 后端。`vigil`：检测（Kafka 消费、模型、检测记录 API）；`kcore`：用户与集群管理；`autotf`：Terraform 配置扫描；`common`：公共工具 |
 | `apps/frontend/` | Vue 3 + Vite 前端，包含站内使用手册（`src/views/help/`，访问 `/help`） |
-| `lab/` | 实验环境：集群部署、Kafka / flow-shipper 清单、发包、采集、数据集、检测评估。见 [lab/README.md](lab/README.md) |
+| `lab/` | 实验环境：集群部署、Kafka / flow-shipper 清单、正常流量仿真与采集管道。见 [lab/README.md](lab/README.md) |
+| `model-kit/` | 模型接入规范、模板、样本数据（给模型方用），见 [model-kit/README.md](model-kit/README.md) |
+| `scripts/` | 数据脚本，入口 `scripts/manage.py`（同步、快照、还原、导出） |
 | `ops/` | 运维：`deploy/`（systemd、cron、sudoers、cloudflared 配置）、`scripts/deploy.sh`（部署）、`scripts/auto-deploy.sh`（自动部署）、`scripts/check.sh`（检查） |
 | `.github/workflows/` | PR 自动检查（GitHub Actions） |
-| `docs/` | `structure/` 架构文档与图，`lab/` 实验相关说明（特征定义等），`archive/` 旧资料（含已停用的集群内检测器 `detector/`） |
+| `docs/soar009/` | 项目文档：交接（`HANDOVER.md`）、目录说明（`LAYOUT.md`）、新人手册（`ONBOARDING.md`）、数据规范（`data-spec-v1.md`）、离线实验结论；`structure/` 架构文档与图；`archive/` 旧资料（含已停用的集群内检测器 `detector/`） |
+| `experiments/` | 离线实验脚本、数据和结果，**不进 Git**（只在维护机本地），见 [docs/soar009/LAYOUT.md](docs/soar009/LAYOUT.md) |
 
 Python 环境有两套，都用 [uv](https://docs.astral.sh/uv/) 管理：根目录的 `pyproject.toml` 是后端的，`lab/pyproject.toml` 是实验脚本的。
 
@@ -46,7 +49,7 @@ Python 环境有两套，都用 [uv](https://docs.astral.sh/uv/) 管理：根目
 
 ## 一句话流程
 
-> 在自己的开发目录改代码 → `git push` → GitHub 网页开 PR → 自动检查通过后合并 → 服务器 2 分钟内自动上线。
+> 在自己的开发目录改代码 → `git push` → GitHub 网页开 PR → 自动检查通过后合并 → 服务器定时检查并自动部署。
 
 ```mermaid
 flowchart LR
@@ -95,30 +98,32 @@ git pull --ff-only origin main && git push
 ### 第一次准备
 
 ```bash
-git clone git@github.com:knet-lab/knettf.git ~/github/knettf    # 需加入 knet-lab 组织、配好自己的 GitHub SSH 密钥
+git clone git@github.com:knet-lab/knettf.git ~/github/knettf    # 使用有仓库访问权限的 GitHub SSH 密钥
 cd ~/github/knettf
 git config user.name  "<GitHub 用户名>"
 git config user.email "<GitHub 上已验证的邮箱>"
 ```
 
-自己创建这些文件（不在 Git 里，**不要提交**；可参考线上目录里的同名文件）：
+创建本地配置文件，从开发凭据填写数据库连接。
 
 | 文件 | 内容 |
 |------|------|
-| `apps/backend/backend/.env` | `ENVIRONMENT=linux_development`、`VIGIL_BRIDGE_TOKEN`、`VIGIL_KAFKA_GROUP_ID=vigil-bridge-dev` |
-| `apps/frontend/.env` | `VITE_API_BASE`、`VITE_WS_BASE` |
-| `apps/backend/vigil/detection/<模型名>/files/` | 模型文件（随代码进 Git；启用哪些模型见 `settings.py` 的 `VIGIL_MODELS`） |
+| `apps/backend/backend/.env` | 从开发凭据配置 `VIGIL_DB_*`，确认指向 `127.0.0.1:5433/vigil_dev`，并设置 `VIGIL_KAFKA_GROUP_ID=vigil-bridge-dev` |
+| `apps/frontend/.env` | `VITE_API_BASE=/api`、`VITE_WS_BASE=` |
 
 ### 启动
 
 ```bash
-uv sync                                                   # 生成 .venv
+uv sync                                                   # 在仓库根目录生成 .venv
 cd apps/backend
 ../../.venv/bin/python manage.py migrate
 ../../.venv/bin/python manage.py migrate --database=vigil
 ../../.venv/bin/python manage.py runserver 8090          # 后端 :8090
 
-cd apps/frontend && pnpm install && pnpm dev              # 前端 :5173（另开终端），/api、/ws 代理到 :8090
+# 另开终端，从仓库根目录执行
+cd apps/frontend
+pnpm install --frozen-lockfile
+pnpm dev                                                  # 前端 :5173，/api、/ws 代理到 :8090
 ```
 
 ### 开发和线上怎么隔开
@@ -127,7 +132,7 @@ cd apps/frontend && pnpm install && pnpm dev              # 前端 :5173（另�
 |---|---|---|
 | 代码目录 | `~/github/knettf` | `/srv/netsentinel/prod` |
 | 端口 | 8090 / 5173 | 8080（经 Cloudflare 隧道到 knettf.com） |
-| `vigil` 库 | `vigil_dev` | `vigil`（**同一个 Docker 容器 `pg`，别连错**） |
+| `vigil` 库 | `pg-dev` 的 `vigil_dev`（5433） | `pg` 的 `vigil`（5432） |
 | Kafka 消费组 | `vigil-bridge-dev` | 线上的组 |
 
 ### 本地检查（可选）
@@ -139,7 +144,7 @@ ops/scripts/check.sh                 # 全部：backend / frontend / lab / ops
 ops/scripts/check.sh frontend        # 只查一部分
 ```
 
-后端：依赖、`manage.py check`、漏生成的迁移、Django 测试；前端：`pnpm build`（含类型检查）；lab、detector：Python / Shell 语法。不连 Kafka、不改线上数据。
+后端：依赖、`manage.py check`、漏生成的迁移、Django 测试；前端：`pnpm build`（含类型检查）；lab：Python / Shell 语法；ops：Shell 语法。不连 Kafka、不改线上数据。
 
 此外还有两项检查，CI 不跑，只在本地运行：
 
@@ -167,9 +172,9 @@ cd apps/backend && VIGIL_KAFKA_GROUP_ID=vigil-bridge-dev ../../.venv/bin/python 
    - `apps/frontend/` → `deploy.sh -frontend`（`pnpm build`）
    - 其他文件 → `deploy.sh -none`（只拉代码）
    - `lab/` → `sync-to-srv.sh`（更新实验环境）
-3. 重启 `netsentinel`，确认 HTTP 200。
+3. 平台部署时重启 `netsentinel` 并确认 HTTP 200。仅改动 `lab/` 时，平台更新检出，服务继续运行。
 
-部署失败的提交不会反复重试，日志里有原因；修好后合入新 PR 就会再部署。
+平台部署失败会记录失败提交和日志，修复后合入新 PR 会再次部署。实验环境同步失败会在下一轮重试。
 
 **仍需手动的两件事：**
 
@@ -183,7 +188,7 @@ cd apps/backend && VIGIL_KAFKA_GROUP_ID=vigil-bridge-dev ../../.venv/bin/python 
 
 ## 检测模型（更换与上线）
 
-**全部走 Git，不在服务器上手动放文件、改 `.env` 或重启。** 完整步骤见网站手册 **更换检测模型**（`/help/model`，源文件 `apps/frontend/src/views/help/pages/model.vue`）和 [model-kit/README.md](model-kit/README.md)。
+模型代码、成品和默认模型配置通过 Git 发布。线上 Kafka 流量进入检测链路还需要启用检测模式，见[新人手册](docs/soar009/ONBOARDING.md#55-切换采集检测模式需要线上权限)。完整步骤见网站手册 **更换检测模型**（`/help/model`，源文件 `apps/frontend/src/views/help/pages/model.vue`）和 [model-kit/README.md](model-kit/README.md)。
 
 | 什么 | 放在哪 |
 |---|---|
@@ -230,8 +235,8 @@ cd apps/backend && VIGIL_KAFKA_GROUP_ID=vigil-bridge-dev ../../.venv/bin/python 
 | 路径 | 内容 |
 |------|------|
 | `/srv/netsentinel/prod` | 线上平台代码（只由部署脚本更新，**不要在里面改代码**） |
-| `/srv/netsentinel/lab` → `lab-repo/lab` | 实验环境：代码由部署脚本更新，数据集 / 日志 / CSV 也在这里 |
-| `/srv/netsentinel/models/` | 旧的模型文件目录（模型文件已随代码进 Git，不再使用） |
+| `/srv/netsentinel/lab` → `lab-repo/lab` | 实验环境检出，由部署脚本更新；采集快照与导出见新人手册 |
+| `/srv/netsentinel/legacy/models/` | 旧的模型文件目录（模型文件已随代码进 Git，不再使用） |
 | `/srv/netsentinel/logs/` | 自动部署、分区滚动的日志 |
 | `/srv/netsentinel/tools/` | 部署用的 uv、node，以及 checkov |
 | `/srv/netsentinel/backups/` | 备份 |
@@ -240,10 +245,10 @@ cd apps/backend && VIGIL_KAFKA_GROUP_ID=vigil-bridge-dev ../../.venv/bin/python 
 
 ## 不进仓库的内容
 
-数据集与 CSV、日志、`.env`、数据库、模型文件、`node_modules/`、`dist/`、`.venv/` 都被 `.gitignore` 排除。仓库是**公开的**：不要提交密码、token、密钥，不要 `git add -f`。
+运行日志、`.env`、本地数据库和依赖构建产物由 Git 忽略规则管理。采集快照和导出数据放在 `~/knettf-data/`。提交前检查暂存内容，避免提交凭据和本地数据。版本化的模型成品和示例 CSV 位于各自模块。
 
 ## 更多文档
 
 - 站内手册 `/help`（中英文）：服务器环境、后端 / 前端 / 数据库 / 检测模型、实验环境、备份与关机、故障排查
 - [lab/README.md](lab/README.md)：实验集群搭建、网络规划、发包与采集脚本
-- `docs/structure/`：架构设计、数据库结构、模块图
+- `docs/soar009/structure/`：架构设计、数据库结构、模块图

@@ -137,20 +137,20 @@ K8s 实验集群
 
 | 项 | v1 |
 |---|---|
-| 字段 | `label`，str，只在数据集里有，推理时不使用 |
+| 字段 | `label`，str，属于 `DetectionInput`，表示数据标签，区别于模型预测 |
 | 取值 | `"0"` 正常 / `"1"` 攻击 / `""` 未知 |
-| 打标方式 | 导出时按采集时间段整体指定：`model-kit/export_flows.py --since … --until … --label 0` 或 `--label 1` |
+| 打标方式 | 用 `scripts/manage.py collect export` 按时间段导出，使用 `--label 0` 或 `--label 1` 为本次导出统一赋值，省略则留空 |
 | 攻击类别 | 待定（见第 7 节） |
 
-后端在入库时也会自动打标（按源 IP 最后一段：20–29 为 `"1"`，50–64 为 `"0"`），这个规则会误标仿真客户端的正常流量，**不作为数据集标签使用**。数据集一律用导出时显式指定的标签。
+当前 Hubble 采集链路将标签留空。历史入库记录可能包含旧规则产生的误标，开发库导出以本次显式指定的标签为准。
 
 ## 6. 交付格式
 
-- CSV，一行一条流，列依次为第 4 节的 35 个特征、`label`、`kind`。
+- CSV 一行一条流，列顺序由 `DetectionInput` 的字段顺序决定（35 个流字段，另有 `label`），末尾追加 `kind`。
 - `kind` 是流的区域，不是特征：`ns` = 南北向（外部↔集群），`ew` = 东西向（Pod↔Pod）。
-- `export_flows.py` 的 `--since` / `--until` 按记录的入库时间筛选（流结束后入库），不是流的首包时间。不加 `--label` 时会沿用入库时的自动标签，所以导出数据集时必须指定 `--label`。
+- 两个导出入口均按入库时间筛选，时间窗口为左闭右开，时间参数按 Asia/Seoul 解释。日常采集导出省略 `--label` 时留空。`model-kit/export_flows.py` 省略时读取 `flow_input.label`，整理历史数据时请显式指定。
 - 正常数据样本：`model-kit/data/normal_baseline_sample.csv`。
-- 更多数据用 `model-kit/export_flows.py` 从平台数据库导出。
+- 日常数据导出流程见[新人手册](ONBOARDING.md#53-导出-csv)。
 
 ## 7. 待确定事项
 

@@ -22,7 +22,7 @@
 
 `autotf` 负责 Terraform 配置文件的托管与安全检测，核心流程：
 
-**上传 / 编写配置 → 自动触发全量扫描 → 生成检测报告 → 通过后方可 apply**
+**上传 / 编写配置 → 发起全量或手动扫描 → 生成检测报告 → 通过后方可 apply**
 
 扫描工具由 `autotf_init` 登记（terraform_validate、tflint、checkov、tfsec、trivy）。terraform 路径由 `settings.TF_BIN` 提供：读环境变量 `TF_BIN`，未设置时用 PATH 里的 `terraform`。每个工具在独立临时目录中运行；任一工具运行失败或输出无法解析时，扫描状态记为 `failed`，不允许 apply。
 
@@ -39,10 +39,10 @@
 | Method   | Endpoint                                       | 说明                                             |
 | -------- | ---------------------------------------------- | ------------------------------------------------ |
 | `GET`    | `/api/autotf/users/<user_pk>/tf-configs/`      | 当前用户配置列表（含报告摘要）                   |
-| `POST`   | `/api/autotf/users/<user_pk>/tf-configs/`      | 上传 `.tf` 文件（multipart）；创建后自动全量扫描 |
-| `POST`   | `/api/autotf/users/<user_pk>/tf-configs/text/` | 在线编写配置（JSON body）；创建后自动全量扫描    |
+| `POST`   | `/api/autotf/users/<user_pk>/tf-configs/`      | 上传 `.tf` 文件（multipart） |
+| `POST`   | `/api/autotf/users/<user_pk>/tf-configs/text/` | 在线编写配置（JSON body）    |
 | `GET`    | `/api/autotf/tf-configs/<config_pk>/`          | 配置详情                                         |
-| `PUT`    | `/api/autotf/tf-configs/<config_pk>/`          | 更新配置（文件或文本）；更新后自动全量扫描       |
+| `PUT`    | `/api/autotf/tf-configs/<config_pk>/`          | 更新配置（文件、文本或名称）       |
 | `DELETE` | `/api/autotf/tf-configs/<config_pk>/`          | 删除配置（级联删除报告）                         |
 | `GET`    | `/api/autotf/tf-configs/<config_pk>/content/`  | 查看配置文件原始内容                             |
 
@@ -83,7 +83,9 @@ file: .tf 文件
 
 | Method | Endpoint                | 说明               |
 | ------ | ----------------------- | ------------------ |
-| `GET`  | `/api/autotf/tf-tools/` | 所有已启用工具列表 |
+| `GET` | `/api/autotf/tf-tools/` | 普通用户查看已启用工具，管理员查看全部 |
+| `POST` | `/api/autotf/tf-tools/` | 管理员创建工具 |
+| `PATCH` / `DELETE` | `/api/autotf/tf-tools/<tool_id>/` | 管理员更新或删除工具 |
 
 响应示例：
 
@@ -165,7 +167,7 @@ apply 前置条件（不满足返回 `400`）：扫描报告状态为 `done`；`
 
 测试页面：`http://localhost:5173/autotf`
 
-文件：`frontend/src/views/AutoTFView.vue`
+文件：`apps/frontend/src/views/AutoTFView.vue`
 
 | 节               | 操作                                        | 对应后端接口                                                   |
 | ---------------- | ------------------------------------------- | -------------------------------------------------------------- |
@@ -173,7 +175,7 @@ apply 前置条件（不满足返回 `400`）：扫描报告状态为 `done`；`
 | 2. Tools         | 查看可用工具及 ID                           | `GET /api/autotf/tf-tools/`                                    |
 | 3. Configs       | 列表 / 上传文件 / 在线编写                  | `GET` `POST` `/users/:id/tf-configs/`                          |
 | 4. Config Detail | 详情 / 查看内容 / 更新 / 删除               | `GET` `PUT` `DELETE` `/tf-configs/:id/`                        |
-| 5. Scan          | 全量扫描 / 手动扫描（填 tool ids）          | `POST /tf-configs/:id/scan/` `.../scan/manual/`                |
+| 5. Scan          | 全量扫描 / 手动扫描（选择工具）          | `POST /tf-configs/:id/scan/` `.../scan/manual/`                |
 | 6. Report        | JSON 报告 / 删除 / HTML 新标签页 / PDF 下载 | `GET` `DELETE` `/report/` `.../report/html/` `.../report/pdf/` |
 
 > HTML 报告链接和 PDF 下载链接由 `computed` 自动拼接当前 `configId` 和 `token`，无需手动填写。
@@ -197,21 +199,21 @@ GET /api/autotf/tf-configs/<pk>/report/pdf/?token=<access_token>
 
 ## Management Commands
 
-在 `backend/` 目录下执行。
+在 `apps/backend/` 目录下使用仓库虚拟环境执行。
 
 ### `autotf_init` — 初始化
 
 首次部署或清库后执行。
 
 ```bash
-python manage.py autotf_init
+../../.venv/bin/python manage.py autotf_init
 ```
 
 执行内容：
 
-1. 创建 `backend/terraform/` 目录（Django FileField 上传目录）
+1. 创建 `apps/backend/terraform/` 目录（Django FileField 上传目录）
 2. 调用 `settings.TF_BIN version -json` 读取版本号
-3. upsert `TerraformTool(name='terraform_validate')`
+3. 登记或更新 `terraform_validate`、`tflint`、`checkov`、`tfsec`、`trivy` 的工具版本、命令和解析规则
 
 输出示例：
 
@@ -227,7 +229,7 @@ Created tool: terraform_validate v1.14.7
 清空所有 autotf 数据，**开发环境重置用**。
 
 ```bash
-python manage.py autotf_clear
+../../.venv/bin/python manage.py autotf_clear
 ```
 
 执行内容：
@@ -235,7 +237,7 @@ python manage.py autotf_clear
 1. 删除所有 `ScanReport`
 2. 删除所有 `TerraformConfig`
 3. 删除所有 `TerraformTool`
-4. 删除 `backend/terraform/` 目录及其中所有上传文件
+4. 删除 `apps/backend/terraform/` 和 `AUTOTF_STATE_DIR` 下的上传文件及 state
 
 输出示例：
 
@@ -249,17 +251,18 @@ Cleared: 3 reports, 3 configs, 1 tools
 ### 典型开发流程
 
 ```bash
-# 1. 清库（可选，重置环境）
-python manage.py autotf_clear
+cd apps/backend
+../../.venv/bin/python manage.py migrate
 
-# 2. 初始化
-python manage.py autotf_init
+# 初始化工具
+../../.venv/bin/python manage.py autotf_init
 
-# 3. 启动后端
-python manage.py runserver
+# 启动后端
+../../.venv/bin/python manage.py runserver 8090
 
-# 4. 启动前端（frontend/ 目录下）
-npm run dev
+# 在另一个终端从仓库根目录启动前端
+cd apps/frontend
+pnpm dev
 ```
 
 ---
@@ -285,7 +288,7 @@ npm run dev
 
 ### 手动扫描可以不包含 terraform_validate（已修复）
 
-原先只选 checkov / trivy 等安全扫描器时，语法错误的配置可能报 0 条并通过 apply 前的检查。现在手动扫描总会加上 `terraform_validate`，apply 也要求报告包含它。
+原先只选 checkov / trivy 等安全扫描器时，语法错误的配置可能报 0 条并通过 apply 前的检查。现在手动扫描总会加上 `terraform_validate`，该工具启用时，apply 要求报告包含它。
 
 ---
 
