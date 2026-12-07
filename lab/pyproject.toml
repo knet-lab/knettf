@@ -12,3 +12,9 @@ dependencies = [
     "scapy==2.7.0",
     "websockets>=16.0",
 ]
+
+[dependency-groups]
+dev = [
+    "grpcio==1.71.0",
+    "protobuf==5.29.5",
+]
