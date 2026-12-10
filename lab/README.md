@@ -1,14 +1,13 @@
 # lab — 实验环境（原 knetsentinel）
 
+文中的 `{username}` 指对应的 Linux 用户名，执行命令前请替换。
+
 基于 **KVM + kubeadm + Cilium/Hubble (eBPF) + flow-shipper + Kafka** 的 Kubernetes 网络流量采集与入侵检测实验环境。
 
-在单台宿主机上用 libvirt 起 5 台 VM 组成 K8s 集群，Cilium 以 eBPF 方式观测所有流量，Hubble 流事件经 flow-shipper 写入 Kafka；宿主机通过绑定伪造源 IP 向集群发送正常 / 攻击流量，用于：
-
-- 采集带标签的数据集（包级 → 流级 30 特征）
-- 把流量实时送到 NetSentinel 检测后端（Django `vigil` 应用，模型由 `VIGIL_MODELS` 配置，默认 `LofBaselineModel`）并评估检测效果
+在单台宿主机上用 libvirt 启动 5 台 VM 组成 Kubernetes 集群。Online Boutique 和宿主机仿真客户端提供正常流量，Cilium/Hubble 观测流事件，由 flow-shipper 写入 Kafka。平台后端将事件聚合成双向流，计算 35 个流字段，按配置采集或检测。当前实验流量注入入口为占位。
 
 > 本目录是 knettf 仓库的 `lab/` 部分，有独立的 Python 环境（`lab/pyproject.toml`，只用 **uv** 管理）。下文路径除特别说明外都相对 `lab/`。
-> 运行目录：`/srv/netsentinel/lab`（软链接到 `/srv/netsentinel/lab-repo/lab`，一个只检出 `lab/` 的 Git 工作树，由 `lab/sync-to-srv.sh` 拉取 GitHub `main`；数据只放在那里）。
+> 运行目录：`/srv/netsentinel/lab`（软链接到 `/srv/netsentinel/lab-repo/lab`，一个只检出 `lab/` 的 Git 工作树，由 `lab/sync-to-srv.sh` 拉取 GitHub `main`）。
 
 ---
 
@@ -35,7 +34,7 @@ flowchart LR
     KAF -- "外部 listener :9094" --> NS
 ```
 
-数据流：`数据包 → Cilium eBPF → Hubble → flow-shipper(gRPC 读本节点 Hubble，过滤 + 去重) → Kafka ebpf-net-logs → 平台后端拼流 + 检测`
+数据流：`数据包 → Cilium eBPF → Hubble → flow-shipper(gRPC 读本节点 Hubble，过滤 + 去重) → Kafka ebpf-net-logs → 平台后端拼流 → 采集表或检测模型`
 
 ---
 
@@ -51,7 +50,7 @@ flowchart LR
 | 存储 | rancher local-path-provisioner | v0.0.28，设为默认 StorageClass |
 | 日志管道 | flow-shipper DaemonSet（`lab/shipper/`） | `python:3.12.11-slim`，依赖启动时 pip 安装：grpcio 1.71.0、protobuf 5.29.5、confluent-kafka 2.13.2 |
 | 消息队列 | Apache Kafka（KRaft，无 ZooKeeper） | `apache/kafka:4.0.2` |
-| Python | uv + Python 3.12 | scapy 2.7.0、confluent-kafka 2.13.2、python-dotenv、aiohttp、websockets |
+| Python | uv + Python 3.12 | locust 2.42.6、scapy 2.7.0、confluent-kafka 2.13.2、python-dotenv、aiohttp、websockets |
 
 ---
 
@@ -103,7 +102,7 @@ bash 03-deploy-5nodes.sh  # 部署 Kafka + flow-shipper + nginx，并回写本�
 1. 安装 `virtinst qemu-utils genisoimage wget`，启动 libvirtd，把当前用户加入 `libvirt`/`kvm` 组
 2. 创建 NAT 网桥 `virbr-k8s`（含 DHCP MAC→IP 绑定）
 3. 下载 Ubuntu 22.04 cloud image，为每台 VM 创建 qcow2 差量盘
-4. 生成 cloud-init ISO：用户 `k8s`（免密 sudo，注入 `~/.ssh/id_rsa.pub`）、关 swap、关 ufw、扩容根分区
+4. 生成 cloud-init ISO：用户 `k8s`（免密 sudo，注入 `/home/{username}/.ssh/id_rsa.pub`）、关 swap、关 ufw、扩容根分区
 5. `virt-install` 启动 VM，轮询 SSH，超时会自动诊断（VM 状态、DHCP 租约、ping、ssh -v）
 
 **02-setup-cluster.sh**
@@ -111,7 +110,7 @@ bash 03-deploy-5nodes.sh  # 部署 Kafka + flow-shipper + nginx，并回写本�
 1. 宿主机开启 `ip_forward`，补齐 MASQUERADE / FORWARD 规则
 2. 所有节点：关 swap、加载 `overlay`/`br_netfilter`、sysctl、安装 containerd 与 kubeadm/kubelet/kubectl v1.28
 3. `kubeadm init --pod-network-cidr=10.244.0.0/16 --skip-phases=addon/kube-proxy`
-4. kubeconfig 拷到宿主机 `~/.kube/config`（server 指向 `192.168.100.10:6443`），worker 节点 join
+4. kubeconfig 拷到宿主机 `/home/{username}/.kube/config`（server 指向 `192.168.100.10:6443`），worker 节点 join
 5. Helm 安装 Cilium + Hubble，`hubble-relay` Service 端口统一为 **4245**
 6. Helm 安装 MetalLB 并配置 `IPAddressPool` + `L2Advertisement`
 7. 安装 local-path-provisioner，设为默认 StorageClass（Kafka PVC 依赖）
@@ -214,7 +213,7 @@ lab/
 └── sync-to-srv.sh
 ```
 
-检测只在平台后端做，集群不跑模型。旧的发包、采集、回放、评估脚本（simulation/、replay/、dataset/、collect/、spoof_attack.py 等）已删除，需要时从 git 历史找回。
+平台后端负责采集与检测。当前线上配置只采集，数据同步与导出见[新人手册](../docs/soar009/ONBOARDING.md)。旧的发包、采集、回放、评估脚本（simulation/、replay/、dataset/、collect/、spoof_attack.py 等）已删除，需要时从 git 历史找回。
 
 ---
 
@@ -224,6 +223,7 @@ lab/
 
 后端相关配置（`apps/backend/backend/settings.py`，可用环境变量覆盖）：
 
+- `VIGIL_COLLECT_ONLY`：为 `true` 时把 Kafka 流特征写入采集表。
 - `VIGIL_MODELS`：要加载的模型类列表，默认值写在 `settings.py`（当前 `vigil.detection.lof_baseline.LofBaselineModel`），走 PR 修改
 - `VIGIL_ADS_ML_CONFIG`：AdsMLModel 的配置文件，默认仓库里的 `vigil/detection/ads_ml/files/config.yaml`
 - `VIGIL_KAFKA_GROUP_ID`：后端自带的 Kafka 消费桥（`vigil/ingest/bridge.py`，随后端启动）使用的 consumer group，默认 `vigil-bridge`

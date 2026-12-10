@@ -12,11 +12,19 @@
 """
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-try:   # 在平台里运行
+if TYPE_CHECKING:
+    # IDE 使用平台接口，模板复制到后端目录后也能解析。
     from vigil.detection.base import BaseDetectionModel, DetectionInput, DetectionResult
-except ImportError:   # 在 model-kit 里单独运行（base.py 是平台接口的副本，不要改）
-    from base import BaseDetectionModel, DetectionInput, DetectionResult
+else:
+    try:  # 在平台里运行
+        from vigil.detection.base import BaseDetectionModel, DetectionInput, DetectionResult
+    except ModuleNotFoundError as exc:
+        if exc.name != "vigil":
+            raise
+        # 在 model-kit 中使用平台接口的本地副本。
+        from base import BaseDetectionModel, DetectionInput, DetectionResult
 
 
 FILES = Path(__file__).resolve().parent / "files"

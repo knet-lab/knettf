@@ -21,6 +21,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import cast
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "hubble_api"))          # 生成的 Hubble gRPC 代码（flow/ observer/ relay/）
@@ -57,7 +58,8 @@ def keep(flow: dict, dedup: bool) -> bool:
     return counts_once(hubble_to_packet(flow)) if dedup else True
 
 
-_OBS_NAME = flow_pb2.TraceObservationPoint.Name
+# Protobuf 在导入生成文件时动态添加枚举和消息类。
+_OBS_NAME = flow_pb2.TraceObservationPoint.Name  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def light_dict(f) -> dict:
@@ -94,7 +96,7 @@ def keep_fast(f, dedup: bool) -> bool:
 
 def to_dict(resp) -> dict:
     """与 `hubble observe --output=json` 相同的字段名（proto 原名）和取值格式。"""
-    return MessageToDict(resp, preserving_proto_field_name=True)
+    return cast(dict, MessageToDict(resp, preserving_proto_field_name=True))
 
 
 class Stats:
@@ -139,7 +141,8 @@ def run():
         try:
             with grpc.insecure_channel(socket) as ch:
                 stub = observer_pb2_grpc.ObserverStub(ch)
-                for resp in stub.GetFlows(observer_pb2.GetFlowsRequest(follow=True)):
+                request = observer_pb2.GetFlowsRequest(follow=True)  # pyright: ignore[reportAttributeAccessIssue]
+                for resp in stub.GetFlows(request):
                     kind = resp.WhichOneof("response_types")
                     if kind == "lost_events":
                         stats.lost += resp.lost_events.num_events_lost
@@ -151,7 +154,8 @@ def run():
                             stats.sent += 1
                     stats.maybe_log()
         except grpc.RpcError as e:
-            log.warning("Hubble 连接断开（%s），5 秒后重连", e.code() if hasattr(e, "code") else e)
+            status_code = getattr(e, "code", None)
+            log.warning("Hubble 连接断开（%s），5 秒后重连", status_code() if callable(status_code) else e)
         producer.flush(5)
         time.sleep(5)
 

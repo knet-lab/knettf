@@ -1,6 +1,6 @@
 # kcore API 接口文档
 
-Base URL: `/api/kcore`
+接口前缀为 `/api/kcore`。注册接口接受匿名请求，其余接口使用 `Authorization: Bearer <access_token>`。访问具体用户或集群时，普通用户只能操作自己名下的资源，管理员可跨用户访问。
 
 ## 响应格式
 
@@ -16,8 +16,11 @@ Base URL: `/api/kcore`
 
 ## User
 
+### GET /users/me/
+获取当前登录用户。响应的 `data` 包含 `id`、`username`、`email`、`is_staff`。
+
 ### GET /users/
-获取所有用户列表
+管理员获取所有用户列表
 
 **Response 200**
 ```json
@@ -26,7 +29,7 @@ Base URL: `/api/kcore`
   "code": 0,
   "message": "Success",
   "data": [
-    { "id": 1, "username": "admin", "email": "admin@example.com" }
+    { "id": 1, "username": "admin", "email": "admin@example.com", "is_staff": true }
   ]
 }
 ```
@@ -34,7 +37,7 @@ Base URL: `/api/kcore`
 ---
 
 ### POST /users/
-创建用户
+注册用户，允许匿名请求。
 
 **Request Body**
 ```json
@@ -47,7 +50,7 @@ Base URL: `/api/kcore`
   "status": "success",
   "code": 0,
   "message": "Success",
-  "data": { "id": 1, "username": "admin", "email": "admin@example.com" }
+  "data": { "id": 1, "username": "admin", "email": "admin@example.com", "is_staff": false }
 }
 ```
 
@@ -62,7 +65,7 @@ Base URL: `/api/kcore`
   "status": "success",
   "code": 0,
   "message": "Success",
-  "data": { "id": 1, "username": "admin", "email": "admin@example.com" }
+  "data": { "id": 1, "username": "admin", "email": "admin@example.com", "is_staff": true }
 }
 ```
 
@@ -82,7 +85,7 @@ Base URL: `/api/kcore`
   "status": "success",
   "code": 0,
   "message": "Success",
-  "data": { "id": 1, "username": "new_name", "email": "new@example.com" }
+  "data": { "id": 1, "username": "new_name", "email": "new@example.com", "is_staff": true }
 }
 ```
 
@@ -113,7 +116,7 @@ Base URL: `/api/kcore`
     {
       "id": 1,
       "name": "my-cluster",
-      "owner": { "id": 1, "username": "admin", "email": "admin@example.com" },
+      "owner": { "id": 1, "username": "admin", "email": "admin@example.com", "is_staff": true },
       "kubeconfig": "...",
       "is_active": true,
       "last_synced_at": "2024-01-01T00:00:00Z",
@@ -142,7 +145,7 @@ Base URL: `/api/kcore`
   "data": {
     "id": 1,
     "name": "my-cluster",
-    "owner": { "id": 1, "username": "admin", "email": "admin@example.com" },
+    "owner": { "id": 1, "username": "admin", "email": "admin@example.com", "is_staff": true },
     "kubeconfig": "...",
     "is_active": true,
     "last_synced_at": null,
@@ -304,10 +307,24 @@ Base URL: `/api/kcore`
 
 ---
 
+### 单个资源
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/clusters/{cluster_id}/resources/{resource_type}/{name}/` | 返回 `data.yaml`。有命名空间的资源使用 `?namespace=<namespace>` |
+| `POST` | `/clusters/{cluster_id}/resources/{resource_type}/{name}/` | 重启 Deployment 或 DaemonSet。请求体包含 `namespace`，可选 `force`（布尔值） |
+| `DELETE` | `/clusters/{cluster_id}/resources/{resource_type}/{name}/` | 按名称删除资源。有命名空间的资源须在请求体中提供 `namespace` |
+
+### POST /clusters/{cluster_id}/apply/
+
+请求体包含字符串字段 `yaml`，可提交一份或多份 Kubernetes YAML。响应的 `data.results` 返回各份文档的处理结果。部分文档失败时返回 HTTP 400，并保留逐项结果。
+
 ## 错误响应
 
 | HTTP 状态码 | code | 场景 |
 |-------------|------|------|
 | 400 | 1 | 参数缺失 / 校验失败 |
+| 401 | 1 | 缺少有效身份凭据 |
+| 403 | 1 | 权限不足 |
 | 404 | 1 | 资源不存在 |
-| 500 | 2 | 服务器内部错误 |
+| 502 | 1 | 单个资源操作遇到 Kubernetes 客户端错误 |

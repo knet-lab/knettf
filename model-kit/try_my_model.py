@@ -29,10 +29,12 @@ def load_class(spec: str):
     file, cls = spec.split(":")
     path = (HERE / file) if not Path(file).is_absolute() else Path(file)
     sys.path.insert(0, str(path.parent))
-    s = importlib.util.spec_from_file_location(path.stem, path)
-    m = importlib.util.module_from_spec(s)
-    s.loader.exec_module(m)
-    return getattr(m, cls)
+    module_spec = importlib.util.spec_from_file_location(path.stem, path)
+    if module_spec is None or module_spec.loader is None:
+        raise ImportError(f"无法加载模型文件：{path}")
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    return getattr(module, cls)
 
 
 def check_interface(model) -> list[str]:

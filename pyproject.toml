@@ -93,11 +93,31 @@ select = ["F", "E9"]
 # 类型检查（VS Code 的 Pylance 与命令行 pyright 共用这份配置）
 # Django / DRF 的类型来自 dev 组里的 django-stubs、djangorestframework-stubs
 [tool.pyright]
-include = ["apps/backend"]
-# 检测模型目录（vigil/detection）与 Django 生成的迁移文件不做类型检查
-exclude = ["apps/backend/vigil/detection", "**/migrations", "**/__pycache__"]
+include = ["apps/backend", "model-kit", "scripts", "lab"]
+# 保留模型目录的现有范围，跳过生成文件和本地虚拟环境。
+exclude = [
+    "apps/backend/vigil/detection",
+    "lab/shipper/hubble_api",
+    "**/migrations",
+    "**/__pycache__",
+    "**/.venv",
+]
 extraPaths = ["apps/backend"]
 venvPath = "."
 venv = ".venv"
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
+
+[[tool.pyright.executionEnvironments]]
+root = "lab"
+# Locust 和 shipper 的依赖来自 lab 的 Python 3.12 虚拟环境。
+extraPaths = [
+    "lab/.venv/lib/python3.12/site-packages",
+    "lab/.venv/Lib/site-packages",
+    "lab/shipper/hubble_api",
+    "apps/backend/vigil",
+]
+
+[[tool.pyright.executionEnvironments]]
+root = "."
+extraPaths = ["apps/backend"]

@@ -1,6 +1,6 @@
 # 交接与迁移说明
 
-> 2026-11 起，原维护团队不再负责线上部署。之后域名、Cloudflare 账号、Linux 用户都会更换。
+> 下列域名、账户和路径对应现有部署。迁移时按目标环境核对。
 > 这份文档说明：现在的系统是什么状态、哪些值和当前环境绑定、换到新环境要改什么。
 
 ---
@@ -12,16 +12,16 @@
 ├─ 实验环境（lab/）：5 台 VM 组成的 K8s 集群 + 流量仿真
 │     每个节点 eBPF（Cilium/Hubble）抓包 → flow-shipper（过滤 + 去重）→ Kafka（ebpf-net-logs）
 └─ 平台（apps/）：Django 后端 + Vue 前端（域名 → Cloudflare Tunnel → 本机 8080）
-      ingest 把包切成流（35 个特征）→ 检测模型 → PostgreSQL → /vigil 页面
+      ingest 把包切成流 → PostgreSQL 采集表（当前启用采集模式）
 ```
 
 | 部分 | 状态 |
 |---|---|
-| 采集链路 | ✅ 每节点直连本地 Hubble socket，无重复、不采集自身流量 |
+| 采集链路 | ✅ 每节点直连本地 Hubble socket，转发前按规则过滤和去重 |
 | 流切分（`vigil/ingest`） | ✅ 双向流、RST 立即结束、双方 FIN 后收下挥手尾包再结束（参照 Zeek）+ 空闲 60s / 活跃 120s 超时、微秒单位。完整规范见 [data-spec-v1.md](data-spec-v1.md) |
 | 正常流量基线 | ✅ Online Boutique（`04-deploy-baseline.sh`）+ 宿主机仿真客户端区（`lab/traffic/client-zone.sh`） |
-| 检测模型 | ⚠️ 现模型 `ads_ml_ocsvm` 把确定正常的流量几乎 100% 判为攻击；原因在训练数据（见第 5 节） |
-| 模型接入 | ✅ 独立接入包 [`model-kit/`](../model-kit/README.md)，模型方不需要懂平台即可开发、自测 |
+| 检测模型 | 检测模式默认模型为 `lof_baseline_v1`。当前线上配置启用了采集模式。原模型 `ads_ml_ocsvm` 把确定正常的流量几乎 100% 判为攻击，原因在训练数据（见第 5 节）。离线对比见 [model-comparison-2026-11.html](model-comparison-2026-11.html) |
+| 模型接入 | ✅ 独立接入包 [`model-kit/`](../../model-kit/README.md)，模型方不需要懂平台即可开发、自测 |
 
 日常操作：
 - 重建实验环境：`lab/cluster/` 下按顺序 `00 → 01 → 02 → 03 → 04`（03、04 幂等，可重复跑）
@@ -41,12 +41,12 @@
 | 运行用户 | `netsentinel` | `ops/deploy/systemd/*.service`、`ops/deploy/sudoers.netsentinel`、`ops/deploy/cron.netsentinel` |
 | 部署目录 | `/srv/netsentinel/{prod,lab-repo,logs}`（弃用内容归档在 `legacy/`，见其中 README.txt） | `ops/scripts/{deploy,auto-deploy}.sh`、`lab/sync-to-srv.sh`、`ops/deploy/systemd/*`；运行 `lab/cluster/03` 时用环境变量 `NETSENTINEL_BACKEND_DIR` 指向 `prod/apps/backend` |
 | GitHub 仓库 | `knet-lab/knettf` | `ops/scripts/auto-deploy.sh`（查询 CI 结果的 API 地址） |
-| 无效路径 | `/Users/soar009/.../terraform`（Mac 路径） | `settings.py` 的 `TF_BIN`，在 Linux 上本来就无效，应改为环境变量 |
+| Terraform | `TF_BIN`、`AUTOTF_STATE_DIR`、`AUTOTF_TOOLS_BIN` | `settings.py`。Terraform 默认从 PATH 查找，迁移时保留配置文件、SQLite 数据库及每份配置的 Terraform state |
 
 用以下命令查找全部位置：
 
 ```bash
-git grep -nIE 'knettf\.com|cloudflare|/srv/netsentinel|User=netsentinel|knet-lab|soar009|/Users/' -- . ':!*.lock' ':!docs/archive'
+git grep -nIE 'knettf\.com|cloudflare|/srv/netsentinel|User=netsentinel|knet-lab|soar009|/Users/' -- . ':!*.lock' ':!docs/soar009/archive'
 ```
 
 ### 2.2 不用改（实验环境内部地址）
@@ -68,7 +68,7 @@ git grep -nIE 'knettf\.com|cloudflare|/srv/netsentinel|User=netsentinel|knet-lab
 5. **实验集群**：`lab/cluster/00 → 04`。
 6. **域名和 Cloudflare**：在新账号下创建 Tunnel，把新域名指向本机 8080；修改 `ops/deploy/cloudflared-*.yml` 和对应的 systemd 单元。
 7. **自动部署**（可选）：修改 `auto-deploy.sh` 里的仓库地址，启用 `netsentinel-autodeploy.timer`。如果不再需要自动部署，停用这个 timer 即可。
-8. **验证**：`ops/scripts/check.sh` 通过；网站可访问；`/vigil` 页面有检测记录。
+8. **验证**：`ops/scripts/check.sh` 通过；网站可访问。按部署模式分别验证采集表增长或 `/vigil` 有新检测记录。
 
 ---
 
@@ -92,10 +92,10 @@ git grep -nIE 'knettf\.com|cloudflare|/srv/netsentinel|User=netsentinel|knet-lab
 
 这台机器同时跑开发、线上和实验集群：
 
-- 在开发环境运行 `manage.py`，默认连的是**线上数据库**。
+- 在开发环境运行 `manage.py` 前显式配置 `VIGIL_DB_*`，确认指向独立开发实例 `127.0.0.1:5433/vigil_dev`。代码默认端口为 5432。
 - 开发环境运行后端时必须设置 `VIGIL_KAFKA_GROUP_ID=vigil-bridge-dev`，否则会和线上抢 Kafka 数据。
 - VM 没有绑核。大量编译、训练、测试会和集群抢 CPU，**会扰动采集到的时间特征**。采集数据期间要避开这类任务。
-- 重建实验集群期间，线上检测会中断。
+- 重建实验集群期间，线上流量采集会中断。
 
 ---
 
@@ -103,10 +103,10 @@ git grep -nIE 'knettf\.com|cloudflare|/srv/netsentinel|User=netsentinel|knet-lab
 
 | 问题 | 说明 |
 |---|---|
-| 现模型把正常流量判为攻击 | TON_IoT 版本：测试集和训练集是同一份；特征来自 Zeek，eBPF 大部分采不到。eBPF 版本：训练数据里正常和攻击可以只靠 IP / 端口区分；IP 编码器只认识训练时的地址；protocol 编码不一致（模型认 `'6'`，平台送 `"TCP"`）。详见 `model-kit/README.md` 第 7 节 |
+| 历史 ADS-ML 模型误判正常流量 | TON_IoT 版本：测试集和训练集是同一份；特征来自 Zeek，eBPF 大部分采不到。eBPF 版本：训练数据里正常和攻击可以只靠 IP / 端口区分；IP 编码器只认识训练时的地址；protocol 编码不一致（模型认 `'6'`，平台送 `"TCP"`）。详见 `model-kit/README.md` 第 10 节 |
 | 缺少原始训练数据 | 线上模型降维前的 35 特征训练数据不在仓库里，需要向模型方索取 |
 | 东西向单包流（已修复） | 原因是双方 FIN 后立即输出流，挥手最后的 ACK 单独成了一条单包流（约 30%）。已改为收下尾包再结束，线上实测降到约 5%（剩下多为 RST 之后零星的包）。`model-kit/data/` 样本已于 2026-11-16 重新导出 |
 | 少量流方向判断 | 服务刚启动时，大端口服务（如 gRPC 50051）的长连接可能判反，运行一段时间后会自动修正 |
 | 跨节点包重复计数（已修复） | 跨节点 Pod→Pod 的包经 overlay 隧道，曾在源节点 FROM_ENDPOINT 和目的节点 FROM_NETWORK 各计一次，跨节点流（约占包量 90%）包数翻倍、包间隔被打乱。已在 `vigil/ingest/flows.py` 修复，`model-kit/data/` 已用修复后的数据重新导出。2026-11-15 之前存库的检测记录仍是旧口径，不要和之后的数据混用 |
-| 自动标签误标 | `ingest/features.py` 按源 IP 最后一段打 label（20–29 → 1，50–64 → 0），本意是宿主机伪造源 `192.168.100.x`，但仿真客户端 `172.30.*.20–29` 的正常流量也会被标成 1。导出训练数据时用 `export_flows.py --label` 显式指定 |
+| 历史自动标签误标 | 旧规则可能将正常客户端流量标成 1。日常通过 `scripts/manage.py collect export` 从开发库导出，标签由 `--label` 显式指定，省略时留空 |
 | 字节特征 | Hubble 没有包长。长期方案：换成不依赖 CNI 的 eBPF 流采集（如 NetObserv eBPF Agent），在内核里聚合流并补上字节和包间隔统计，再打包成 Helm chart |

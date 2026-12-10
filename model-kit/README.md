@@ -1,5 +1,7 @@
 # 模型接入指南（model-kit）
 
+文中的 `{username}` 指对应的 Linux 用户名，执行命令前请替换。
+
 这份指南说明：检测模型怎么写、怎么测试、怎么上线到平台、怎么更新和回滚。训练由模型方自己完成，平台只接收训练好的成品，仓库里不放训练代码。
 
 平台对模型只有一个要求：**写一个 Python 类，输入一条流的 35 个特征，输出判断结果。**
@@ -27,7 +29,7 @@ K8s 实验集群里的流量
   → 结果存入数据库，显示在网站的 /vigil 页面
 ```
 
-- 平台启动时加载模型（只加载一次），之后每来一条流就调用一次 `predict`（或批量调用 `predict_batch`）。
+- 检测模式下，模型通过 registry 加载，Kafka 消费链路成批接收流，通过 `detect_batch` 逐条执行模型推理。线上当前使用采集模式，Kafka 流量写入采集表。
 - 可以同时登记多个模型，页面上分别显示每个模型的结果。
 
 ---
@@ -205,7 +207,7 @@ git commit -m "检测模型：启用 zsl_ocsvm_v1" && git push -u origin HEAD
 
 平台、实验集群和开发环境运行在**同一台服务器**上：
 
-- 在开发目录运行 `manage.py`，默认连接的是**线上数据库**。只做查询，不要写入或删除。
+- 在开发目录运行 `manage.py` 前确认 `VIGIL_DB_*` 指向开发库 `127.0.0.1:5433/vigil_dev`。代码默认端口为 5432。
 - 在开发目录启动后端（`manage.py runserver 8090`）前，确认 `<仓库>/apps/backend/backend/.env` 里有 `VIGIL_KAFKA_GROUP_ID=vigil-bridge-dev`，否则会和线上抢数据。
 - 不要占用 8080 端口（线上服务）。
 - 大量训练会和实验集群抢 CPU，影响采集到的时间特征。采集数据期间不要训练，或者限制训练使用的 CPU 核数。
@@ -225,10 +227,12 @@ git commit -m "检测模型：启用 zsl_ocsvm_v1" && git push -u origin HEAD
 
 ### 导出更多数据
 
+日常从开发库使用 `scripts/manage.py collect export`，用法见[新人手册](../docs/soar009/ONBOARDING.md#53-导出-csv)。下面的模型工具使用执行目录对应的 Django 数据库配置，默认读取采集记录，指定 `--source detection` 可读取历史检测记录。省略 `--label` 时保留 `flow_input.label`。
+
 ```bash
 cd <部署目录>/apps/backend
 ../../.venv/bin/python <仓库>/model-kit/export_flows.py \
-    --since "2026-12-01 09:00" --until "2026-12-01 18:00" --label 0 --kind all --out ~/flows.csv
+    --since "2026-12-01 09:00" --until "2026-12-01 18:00" --label 0 --kind all --out /home/{username}/flows.csv
 ```
 
 - `--label`：只在确定这段时间里只有正常流量（`0`）或只有攻击流量（`1`）时使用。
@@ -241,7 +245,7 @@ cd <部署目录>/apps/backend
 
 ---
 
-## 10. 现有模型的已知问题
+## 10. 历史 ADS-ML 模型的已知问题
 
 现有模型 `ads_ml_ocsvm` 在上面的正常数据上**几乎全部判为攻击**。采集和切流已经检查过，问题来自训练数据和实验环境的差异：
 
